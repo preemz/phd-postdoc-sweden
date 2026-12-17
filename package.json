@@ -1,0 +1,17 @@
+{
+  "name": "phd-postdoc-sweden",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Public board aggregating official Swedish university PhD and postdoc listings. Apply on the university's own site.",
+  "scripts": {
+    "test": "node --test tests/ingest.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "ingest:remote": "node scripts/ingest.mjs --remote",
+    "ingest:local": "node scripts/ingest.mjs --local"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}
