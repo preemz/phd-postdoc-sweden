@@ -1,0 +1,20 @@
+{
+  "name": "phd-postdoc-sweden",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-06",
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "triggers": {
+    "crons": ["0 5 * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "phd-postdoc-sweden",
+      "database_id": "aebef6d3-1bca-43d7-95bb-319bc130878c",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
