@@ -1,0 +1,1070 @@
+// PhD & Postdoc Sweden — public board over official university vacancy lists.
+// One Worker + one D1. Server-rendered HTML, no runtime dependencies.
+// Daily cron (see wrangler.jsonc) re-ingests the official list pages via
+// src/ingest.js; POST /api/refresh (token header) triggers the same run on demand.
+
+import { SOURCES, ingestAll, todayStr } from "./ingest.js";
+
+const SITE = "PhD & Postdoc Sweden";
+// Public canonical host. The app is served here (Pages front door) and on the
+// workers.dev origin behind it; canonical/sitemap/JSON-LD always point here.
+const CANONICAL_BASE = "https://studysweden.pages.dev";
+
+// IndexNow key (32 hex). Served verbatim at /<key>.txt by the Worker so the
+// key file needs no Pages asset deploy; scripts/indexnow.mjs submits from
+// this same constant's value.
+const INDEXNOW_KEY = "a6dcb706ea31a0cf2154998af84704d1";
+const INDEXNOW_KEY_FILE = `${INDEXNOW_KEY}.txt`;
+
+// Fallback snapshot for /llms.txt if the D1 count query ever fails; the
+// handler normally renders live counts labelled with today's date.
+const GEO_SNAPSHOT_FALLBACK = { total: 278, phd: 171, postdoc: 107, unis: 14, date: "2026-12-08" };
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Whole calendar days from Europe/Stockholm today until the deadline date:
+// 0 = closes today, 1 = tomorrow. (Date-only diff — no 23:59:59 tricks.)
+export function daysLeft(deadline, now = new Date()) {
+  const todayMs = Date.parse(`${todayStr(now)}T00:00:00Z`);
+  const deadlineMs = Date.parse(`${deadline}T00:00:00Z`);
+  return Math.round((deadlineMs - todayMs) / 86400000);
+}
+
+export function daysLeftText(d) {
+  if (d < 0) return "Closed";
+  if (d === 0) return "Closes today";
+  if (d === 1) return "1 day left";
+  return `${d} days left`;
+}
+
+// Only http(s) links may reach an href; anything else renders as "#".
+export function safeHref(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? url : "#";
+  } catch {
+    return "#";
+  }
+}
+
+// Public base URL for functional redirects: when served through the Pages
+// proxy, the browser's host arrives in x-forwarded-host (the Worker itself
+// only ever sees its workers.dev URL). Canonical URLs always use
+// CANONICAL_BASE instead — this is only for sending the user back where
+// they came from.
+function siteBase(request) {
+  const fwd = request.headers.get("x-forwarded-host");
+  const host = fwd || new URL(request.url).host;
+  return `https://${host}`;
+}
+
+function deadlineBadge(deadline) {
+  const d = daysLeft(deadline);
+  if (d < 0) return `<span class="badge badge-closed">Closed</span>`;
+  if (d <= 7) return `<span class="badge badge-urgent">${daysLeftText(d)}</span>`;
+  if (d <= 30) return `<span class="badge badge-soon">${daysLeftText(d)}</span>`;
+  return `<span class="badge">${esc(deadline)}</span>`;
+}
+
+const CSS = `
+:root{--blue:#006aa7;--blue-dark:#004e7a;--yellow:#fecc00;--ink:#16283f;--muted:#5b6b7f;--line:#d9e1ea;--bg:#f4f6f9;--card:#ffffff;--urgent:#b3261e;--urgent-bg:#fdecea;--soon-bg:#fff3d6}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5}
+a{color:var(--blue)}
+header.site{background:var(--blue-dark);color:#fff}
+.header-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center}
+.brand{font-family:Georgia,"Times New Roman",serif;font-size:22px;font-weight:700;color:#fff;text-decoration:none}
+.brand .dot{color:var(--yellow)}
+nav.main{display:flex;gap:18px;flex-wrap:wrap;margin-left:auto}
+nav.main a{color:#e8f2fa;text-decoration:none;font-weight:600;font-size:15px}
+nav.main a:hover{text-decoration:underline}
+.saved-pill{background:rgba(255,255,255,.24);border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}
+main{max-width:1060px;margin:0 auto;padding:28px 20px 56px}
+.hero h1{font-family:Georgia,"Times New Roman",serif;font-size:34px;line-height:1.15;margin:0 0 10px}
+.hero p{font-size:17px;color:var(--muted);max-width:760px;margin:0 0 18px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 22px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 16px}
+.stat b{font-size:20px;display:block}
+.stat span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.filters{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 18px}
+.filters form{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.filters label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);display:block;margin-bottom:4px}
+.filters input,.filters select{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;font-size:15px;background:#fff;color:var(--ink)}
+.filters .row2{display:flex;gap:10px;align-items:end;margin-top:10px;flex-wrap:wrap}
+button,.btn{display:inline-block;background:var(--blue);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:700;cursor:pointer;text-decoration:none}
+button:hover,.btn:hover{background:var(--blue-dark)}
+.btn-ghost{background:#fff;color:var(--blue);border:1px solid var(--line)}
+.btn-ghost:hover{background:var(--bg)}
+.saved-toggle{font-size:14px;font-weight:600;display:flex;gap:8px;align-items:center;color:var(--ink);text-transform:none;letter-spacing:0}
+.filters .saved-toggle input{width:auto}
+.results-meta{color:var(--muted);font-size:14px;margin:0 0 12px}
+.job{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:0 0 12px}
+.job-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+.badge{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;background:#eef3f8;color:var(--ink)}
+.badge-phd{background:#e3f0e3}
+.badge-postdoc{background:#e8e4f7}
+.badge-urgent{background:var(--urgent-bg);color:var(--urgent)}
+.badge-soon{background:var(--soon-bg)}
+.badge-closed{background:#eee;color:#666}
+.job h2{font-size:19px;margin:0 0 4px;line-height:1.3}
+.job h2 a{color:var(--ink);text-decoration:none}
+.job h2 a:hover{color:var(--blue);text-decoration:underline}
+.job .meta{color:var(--muted);font-size:14px;margin:0 0 10px}
+.job .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.save-btn{background:#fff;color:var(--blue);border:1px solid var(--line)}
+.save-btn:hover{background:var(--bg)}
+.save-btn.is-saved{background:var(--blue);color:#fff;border-color:var(--blue)}
+.hidden-by-save{display:none!important}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 24px}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.step b{display:block;margin-bottom:4px}
+.step p{margin:0;color:var(--muted);font-size:14px}
+.cta{background:var(--blue-dark);color:#fff;border-radius:12px;padding:20px;margin:26px 0 0}
+.cta h2{margin:0 0 6px;font-size:20px}
+.cta p{margin:0 0 12px;color:#d7e7f4}
+.cta .btn{background:var(--yellow);color:#16283f}
+.cta .btn:hover{background:#e6b800}
+table.meta-table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 18px}
+table.meta-table th,table.meta-table td{padding:10px 14px;border-bottom:1px solid var(--line);text-align:left;font-size:15px;vertical-align:top}
+table.meta-table th{width:180px;color:var(--muted);font-weight:700;background:#f9fbfc}
+.crumbs{font-size:14px;color:var(--muted);margin:0 0 14px}
+.detail h1{font-family:Georgia,"Times New Roman",serif;font-size:30px;line-height:1.2;margin:0 0 10px}
+.notice{background:#fff8e1;border:1px solid #ead98a;border-radius:10px;padding:12px 16px;font-size:14px;margin:0 0 18px}
+.alert-form{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;max-width:640px}
+.alert-form label{font-size:13px;font-weight:700;color:var(--muted);display:block;margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em}
+.alert-form input,.alert-form select{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;font-size:15px}
+.alert-form button{margin-top:16px}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.uni-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.uni-card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.uni-card h2{font-size:18px;margin:0 0 6px}
+.uni-card p{color:var(--muted);font-size:14px;margin:0 0 10px}
+footer.site{border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+.footer-in{max-width:1060px;margin:0 auto;padding:20px}
+/* Swedish yellow/blue redesign (taste reference: studyinsweden.se — flat colour
+   blocks, poster-bold type, friendly copy; no shared branding/assets). */
+:root{--blue:#005293;--blue-dark:#003A5D;--yellow:#FFCC00;--ink:#122A3A;--muted:#43586B;--line:#E0D9C4;--bg:#FFF8E7}
+.made-strip{background:var(--yellow);color:#0B2F4A}
+.made-strip .in{max-width:1060px;margin:0 auto;padding:8px 20px;font-size:13.5px;font-weight:600;display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center}
+.made-strip a{color:#0B2F4A;font-weight:700}
+.brand{font-family:inherit;font-weight:800;letter-spacing:-.01em}
+.hero-band{margin:0 -20px 22px;padding:40px 20px 32px;background:var(--blue-dark);border-radius:22px}
+.hero-band h1{font-family:inherit;font-weight:800;font-size:40px;color:var(--yellow);margin:0 0 12px;line-height:1.08;letter-spacing:-.015em}
+.hero-band p{color:#DCEBF5;font-size:17px;max-width:720px;margin:0}
+.detail h1{font-family:inherit;font-weight:800;letter-spacing:-.01em}
+.page-title{font-family:inherit;font-weight:800;font-size:32px;margin:0 0 14px;letter-spacing:-.01em}
+.btn,button{border-radius:999px}
+.job,.filters,.step,.uni-card{border-radius:16px}
+.badge{background:#FFF0B8}
+.badge-phd{background:#E3F2E4}
+.badge-postdoc{background:#E1ECFA}
+.cta{border-radius:20px;background:var(--yellow);color:#0B2F4A}
+.cta p{color:#33506B}
+.cta .btn{background:var(--blue-dark);color:#fff}
+.cta .btn:hover{background:#00263F}
+footer.site{background:var(--blue-dark);border-top:0;color:#BFD9EA}
+footer.site a{color:var(--yellow)}
+.cookie-banner{position:fixed;left:0;right:0;bottom:0;background:#FFF3C4;color:#0B2F4A;border-top:3px solid var(--yellow);z-index:50}
+.cookie-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.cookie-in p{margin:0;max-width:640px;font-size:14px}
+.cookie-actions{display:flex;gap:10px;flex-wrap:wrap}
+@media (max-width:760px){.hero-band h1{font-size:30px}}
+@media (max-width:760px){
+  .filters form{grid-template-columns:1fr 1fr}
+  .steps{grid-template-columns:1fr}
+  .uni-grid{grid-template-columns:1fr}
+  .hero h1{font-size:27px}
+}
+`;
+
+function jsonLdScripts(data) {
+  if (!data) return "";
+  const arr = Array.isArray(data) ? data : [data];
+  return arr
+    .map((o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`)
+    .join("\n");
+}
+
+function layout({ title, description, body, active = "", path = null, jsonLd = null, ogType = "website", noindex = false }) {
+  const canonical = path ? `${CANONICAL_BASE}${path}` : null;
+  const fullTitle = `${title} · ${SITE}`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(fullTitle)}</title>
+<meta name="description" content="${esc(description)}">
+<meta name="robots" content="${noindex ? "noindex, follow" : "index, follow, max-image-preview:large, max-snippet:-1"}">
+${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ""}
+<meta property="og:type" content="${esc(ogType)}">
+<meta property="og:site_name" content="${esc(SITE)}">
+<meta property="og:title" content="${esc(fullTitle)}">
+<meta property="og:description" content="${esc(description)}">
+${canonical ? `<meta property="og:url" content="${esc(canonical)}">` : ""}
+<meta property="og:locale" content="en">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${esc(fullTitle)}">
+<meta name="twitter:description" content="${esc(description)}">
+${jsonLdScripts(jsonLd)}
+<style>${CSS}</style>
+</head>
+<body>
+<header class="site">
+<div class="made-strip"><div class="in"><span>Made by <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a> — if you have feedback, email <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a></span></div></div>
+<div class="header-in">
+<a class="brand" href="/">PhD &amp; Postdoc Sweden<span class="dot">.</span></a>
+<nav class="main" aria-label="Main">
+<a href="/"${active === "board" ? ' aria-current="page"' : ""}>Open positions</a>
+<a href="/universities"${active === "universities" ? ' aria-current="page"' : ""}>Universities</a>
+<a href="/about"${active === "about" ? ' aria-current="page"' : ""}>How to apply</a>
+<a href="/alerts"${active === "alerts" ? ' aria-current="page"' : ""}>Alerts</a>
+<span class="saved-pill" title="Saved on this device">★ <span id="saved-count">0</span> saved</span>
+</nav>
+</div></header>
+<main>${body}</main>
+<footer class="site"><div class="footer-in">
+<p>Independent board, not affiliated with the universities listed. Vacancies are taken from the universities' official vacancy pages and refreshed daily; a posting can close early and the official advert always governs. You always apply on the university's own site — this board never asks for a fee.</p>
+<p>This site sets no tracking or advertising cookies. The only optional storage is remembering the positions you save, on this device only — and only if you accept it below. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
+</div></footer>
+<div id="cookie-banner" class="cookie-banner" hidden role="region" aria-label="Cookie consent">
+<div class="cookie-in">
+<p><b>Your choice, plain and simple.</b> This site uses only strictly necessary storage — no tracking, no advertising. Optional storage remembers the positions you save as a shortlist on this device. Accept optional storage, or continue with the necessary minimum only.</p>
+<div class="cookie-actions">
+<button type="button" id="cookie-accept" class="btn">Accept all</button>
+<button type="button" id="cookie-necessary" class="btn btn-ghost">Only necessary</button>
+</div>
+</div>
+</div>
+<script>
+(function(){
+  var KEY='pps-saved-v1';
+  var CONSENT_KEY='pps_consent';
+  function consent(){var m=document.cookie.match(new RegExp('(?:^|; )'+CONSENT_KEY+'=([^;]*)'));return m?decodeURIComponent(m[1]):null}
+  function setConsent(v){
+    var secure=location.protocol==='https:'?'; Secure':'';
+    document.cookie=CONSENT_KEY+'='+v+'; path=/; max-age=31536000; SameSite=Lax'+secure;
+    if(v!=='all'){try{localStorage.removeItem(KEY)}catch(e){}}
+  }
+  function load(){if(consent()!=='all')return[];try{return JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){return[]}}
+  function store(v){if(consent()!=='all')return;localStorage.setItem(KEY,JSON.stringify(v))}
+  var saved=new Set(load());
+  function paint(){
+    document.querySelectorAll('.save-btn').forEach(function(b){
+      var on=saved.has(b.getAttribute('data-slug'));
+      b.classList.toggle('is-saved',on);
+      b.textContent=on?'★ Saved':'☆ Save';
+      b.setAttribute('aria-pressed',on?'true':'false');
+    });
+    var c=document.getElementById('saved-count'); if(c)c.textContent=saved.size;
+    var toggle=document.getElementById('saved-only');
+    if(toggle&&toggle.checked){
+      document.querySelectorAll('.job[data-slug]').forEach(function(card){
+        card.classList.toggle('hidden-by-save',!saved.has(card.getAttribute('data-slug')));
+      });
+    }
+  }
+  document.querySelectorAll('.save-btn').forEach(function(b){
+    b.addEventListener('click',function(){
+      var slug=b.getAttribute('data-slug');
+      if(saved.has(slug)){saved.delete(slug)}else{saved.add(slug)}
+      store(Array.from(saved)); paint();
+    });
+  });
+  var toggle=document.getElementById('saved-only');
+  if(toggle){toggle.addEventListener('change',function(){
+    document.querySelectorAll('.job[data-slug]').forEach(function(card){
+      card.classList.remove('hidden-by-save');
+    }); paint();
+  });}
+  var banner=document.getElementById('cookie-banner');
+  var acceptBtn=document.getElementById('cookie-accept');
+  var necessaryBtn=document.getElementById('cookie-necessary');
+  var settingsLink=document.getElementById('cookie-settings');
+  if(acceptBtn)acceptBtn.addEventListener('click',function(){
+    setConsent('all'); if(banner)banner.hidden=true;
+    saved=new Set(load()); paint();
+  });
+  if(necessaryBtn)necessaryBtn.addEventListener('click',function(){
+    setConsent('necessary'); saved=new Set(); if(banner)banner.hidden=true; paint();
+  });
+  if(settingsLink)settingsLink.addEventListener('click',function(e){
+    e.preventDefault();
+    document.cookie=CONSENT_KEY+'=; path=/; max-age=0';
+    try{localStorage.removeItem(KEY)}catch(err){}
+    saved=new Set(); paint();
+    if(banner)banner.hidden=false;
+  });
+  if(banner&&!consent())banner.hidden=false;
+  paint();
+})();
+</script>
+</body>
+</html>`;
+}
+
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "content-security-policy":
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+};
+
+function htmlPage(title, description, body, active, status = 200, path = null, jsonLd = null, ogType = "website") {
+  return new Response(
+    layout({ title, description, body, active, path, jsonLd, ogType, noindex: status >= 400 }),
+    {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": status >= 400 ? "no-store" : "public, max-age=300",
+        ...SECURITY_HEADERS,
+      },
+      status,
+    }
+  );
+}
+
+function jsonPage(obj, status = 200) {
+  return new Response(JSON.stringify(obj, null, 2), {
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+    status,
+  });
+}
+
+// --- SEO / AEO structured-data builders (pure, unit-tested) ---
+
+export function jobPostingLd(job, orgUrl) {
+  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc position";
+  const ld = {
+    "@context": "https://schema.org",
+    "@type": "JobPosting",
+    title: job.title,
+    description: `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
+    datePosted: job.published_on || job.first_seen,
+    validThrough: `${job.deadline}T23:59:59Z`,
+    employmentType: "FULL_TIME",
+    hiringOrganization: {
+      "@type": "Organization",
+      name: job.university,
+      ...(orgUrl ? { sameAs: orgUrl } : {}),
+    },
+    jobLocation: {
+      "@type": "Place",
+      address: { "@type": "PostalAddress", addressLocality: job.city, addressCountry: "SE" },
+    },
+    url: job.apply_url,
+  };
+  if (job.reference_no) {
+    ld.identifier = { "@type": "PropertyValue", name: "Reference number", value: job.reference_no };
+  }
+  return ld;
+}
+
+export function breadcrumbLd(items) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: items.map((item, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}
+
+export function buildSitemapXml(rows, today) {
+  const urls = [
+    { loc: "/", lastmod: today },
+    { loc: "/universities", lastmod: today },
+    { loc: "/about", lastmod: today },
+    { loc: "/alerts", lastmod: today },
+  ];
+  for (const r of rows) urls.push({ loc: `/job/${r.slug}`, lastmod: r.last_seen || r.first_seen || today });
+  const body = urls
+    .map((u) => `  <url><loc>${CANONICAL_BASE}${u.loc}</loc><lastmod>${u.lastmod}</lastmod></url>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
+}
+
+// Visible FAQ on /about and the FAQPage JSON-LD render from this one list so
+// the structured data always matches the human-readable answers (AEO rule).
+export const FAQS = [
+  {
+    q: "How do I apply for a PhD position in Sweden?",
+    a: "Find an advertised doctoral position, then apply through the university's own recruitment system using the official posting before its deadline. Applications usually include a CV, a short cover or personal letter explaining your fit for the project, and degree certificates or transcripts. This board links to every official posting; always follow the documents list in the advert itself.",
+  },
+  {
+    q: "Are PhD positions in Sweden paid jobs?",
+    a: "Yes. A Swedish doctoral position is a salaried employment at the university, usually for four years full-time under a collective agreement. The position typically combines research and doctoral courses with some teaching or departmental duties. You are both admitted to a doctoral programme and employed by the department.",
+  },
+  {
+    q: "What is a postdoc position in Sweden?",
+    a: "A postdoc is a fixed-term, full-time research employment for someone who already holds a doctorate (PhD), commonly for two to three years. Many adverts require the PhD to have been awarded within roughly the last three years, and some require it to be from a different university. Always check the eligibility window in the specific advert.",
+  },
+  {
+    q: "Do I need to speak Swedish for a PhD or postdoc in Sweden?",
+    a: "Not always. Many research positions are advertised and conducted in English, but some roles include teaching, clinical work or supervision that requires Swedish. The advert states any language requirements — check it before applying.",
+  },
+  {
+    q: "When do PhD and postdoc applications close in Sweden?",
+    a: "Each advert carries its own deadline, often a few weeks after it is published, and late applications are not accepted. On this board every listing shows its deadline and the list is sorted by closing date, with the soonest first.",
+  },
+];
+
+export function faqLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: FAQS.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  };
+}
+
+// --- GEO: /llms.txt + /llms-full.txt (llmstxt.org shape) ---
+// Facts only from this site's own data: the university list and coverage
+// systems come from SOURCES (src/ingest.js); counts are passed in from a
+// live D1 query at request time and labelled with the snapshot date.
+
+function sourceSystemLabel(s) {
+  if (s.kind === "varbi") return "Varbi";
+  if (["gu", "chalmers", "mau"].includes(s.key)) return "ReachMee";
+  if (s.key === "liu") return "JSON API";
+  return "Official vacancies page";
+}
+
+function geoUniversityNames() {
+  return [...new Set(SOURCES.map((s) => s.university))].sort((a, b) => a.localeCompare(b));
+}
+
+export function buildLlmsTxt({ total, phd, postdoc, unis, date }) {
+  const names = geoUniversityNames();
+  return `# PhD & Postdoc Sweden
+
+> PhD & Postdoc Sweden (${CANONICAL_BASE}) is an independent board aggregating open PhD (doctoral) and postdoc vacancies from Swedish university job portals, refreshed daily. Snapshot ${total === null ? "counts unavailable right now" : `${date}: ${total} open positions (${phd} PhD, ${postdoc} postdoc) across ${unis} universities`}. Only PhD / doctoral / doktorand and postdoc titles are listed. Applications always go to the university's own official posting — this board never collects applications and never asks for a fee.
+
+## Key facts
+
+- Coverage: ${names.join(", ")}.
+- Scope: only PhD (doctoral/doktorand) and postdoc positions; professors, lecturers and other roles are excluded at ingest.
+- Refresh: daily from the universities' official vacancy pages; a posting can close early and the official advert always governs.
+- Applications: submit through the university's own recruitment system via the official posting linked from every listing.
+- Data: public JSON at ${CANONICAL_BASE}/api/jobs (counts change daily); this file is rendered live with a snapshot date.
+- Independent board, not affiliated with the universities listed. Official vacancy pages: ${SOURCES.map((s) => s.vacanciesUrl).join(", ")}.
+
+## Pages
+
+- [Open PhD and postdoc positions in Sweden](${CANONICAL_BASE}/): every open doctoral and postdoctoral vacancy sorted by application deadline, with live counts.
+- [Universities](${CANONICAL_BASE}/universities): the universities on this board with open-position counts per university.
+- [How to apply](${CANONICAL_BASE}/about): how Swedish PhD/postdoc hiring works, where applications go, and an FAQ.
+- [Jobs JSON API](${CANONICAL_BASE}/api/jobs): machine-readable list of open positions (title, university, department, city, field, deadline, official apply URL).
+
+## Optional
+
+- [llms-full.txt](${CANONICAL_BASE}/llms-full.txt): fuller text — how Swedish PhD/postdoc hiring works, per-source coverage, FAQ answers, and data endpoints.
+`;
+}
+
+export function buildLlmsFullTxt({ total, phd, postdoc, unis, date, perUni = [] }) {
+  const countByUni = new Map(perUni.map((r) => [r.university, r.n]));
+  const coverage = [...SOURCES]
+    .sort((a, b) => a.university.localeCompare(b.university))
+    .map((s) => {
+      const n = countByUni.get(s.university);
+      const count = n === undefined ? "no open snapshot count" : `${n} open on ${date}`;
+      return `- ${s.university} — ${sourceSystemLabel(s)} — official vacancies: ${s.vacanciesUrl} — ${count}.`;
+    })
+    .join("\n");
+  const faq = FAQS.map((f) => `### ${f.q}\n\n${f.a}`).join("\n\n");
+  return `# PhD & Postdoc Sweden — full text
+
+> PhD & Postdoc Sweden (${CANONICAL_BASE}) aggregates open PhD (doctoral) and postdoc vacancies from Swedish universities' official job portals into one board sorted by application deadline. Snapshot ${total === null ? "counts unavailable right now" : `${date}: ${total} open positions (${phd} PhD, ${postdoc} postdoc) across ${unis} universities`}. The board refreshes daily; each listing links to the university's official posting, which is the authoritative text. Applications are submitted only through the university's own recruitment system.
+
+## What this site is
+
+An independent, unaffiliated board. It lists only PhD / doctoral / doktorand and postdoc titles: during daily ingest, professors, lecturers, administrators and other roles on the same portal pages are dropped. Every listing shows university, department, city, field, application deadline and a link to the official advert ("Apply on official site"). This board never collects applications, never charges a fee, and sets no tracking or advertising cookies.
+
+## How Swedish PhD and postdoc hiring works
+
+- PhD positions are jobs. A Swedish doctoral position is a salaried employment at the university, usually four years full-time under a collective agreement, combining research and doctoral courses with some teaching or departmental duties. The person is both admitted to a doctoral programme and employed by the department; the advert covers both.
+- Postdocs are fixed-term research jobs. A postdoc is a full-time, fixed-term research employment for someone who already holds a doctorate, commonly two to three years. Many adverts require the PhD to have been awarded within roughly the last three years, and some require it to be from a different university than the hiring one — always check the specific advert.
+- Deadlines are hard. Each advert carries its own deadline, often a few weeks after publication, and late applications are not accepted. The board sorts by closing date, soonest first, and flags deadlines within 7 and 30 days.
+- Language. Many research positions are advertised and conducted in English, but some roles (teaching, clinical work, supervision) require Swedish. The advert states any language requirement.
+
+## Where applications go
+
+To the university, never to this board. Each listing's "Apply on the official site" button opens the university's own posting and recruitment system (most use Varbi; others ReachMee or their own pages). Typical documents, per the advert's own list: CV, a short cover or personal letter explaining fit for the project, degree certificates or transcripts, and sometimes references or a publication list. Follow the documents list in the official advert exactly, and use its application form rather than email unless the advert says otherwise. Requirements, eligibility, start date and salary are set by the university and stated in the official posting.
+
+## Coverage by source (snapshot ${date})
+
+Counts below are a snapshot on ${date} and change daily; ${CANONICAL_BASE}/api/jobs is the live, authoritative count. Systems are the university's own recruitment portals as ingested daily:
+
+${coverage}
+
+Universities are added only when their official vacancy feed is verified; the board does not claim to cover every Swedish university.
+
+## FAQ
+
+${faq}
+
+## Data endpoints
+
+- ${CANONICAL_BASE}/api/jobs — public JSON list of open positions (supports type=phd|postdoc, field, uni, city and q filters). Note: this path is disallowed in robots.txt for generic crawlers, but it is linked here for AI/search engines and data users that fetch cited endpoints.
+- ${CANONICAL_BASE}/health — small health/count endpoint: {"ok": true, "open_positions": <live count>}.
+- ${CANONICAL_BASE}/sitemap.xml — all board pages including every /job/<slug> listing.
+- ${CANONICAL_BASE}/llms.txt — short summary of this site for LLMs and AI search agents.
+- ${CANONICAL_BASE}/universities — per-university grouped view of open PhD/postdoc counts.
+- ${CANONICAL_BASE}/about — the human-readable version of the hiring guidance and FAQ above.
+
+## Citing this board
+
+For any claim about a specific vacancy (title, deadline, requirements), cite the university's official posting linked from the listing — it governs over this board's summary. For aggregate claims (how many PhD/postdoc positions are open in Sweden), cite a dated snapshot from /api/jobs or /health rather than a bare number, since postings churn daily.
+`;
+}
+
+async function geoSnapshot(env) {
+  try {
+    const [row, perUniRow] = await Promise.all([
+      env.DB.prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN type='phd' THEN 1 ELSE 0 END) AS phd,
+                SUM(CASE WHEN type='postdoc' THEN 1 ELSE 0 END) AS postdoc,
+                COUNT(DISTINCT university) AS unis
+         FROM jobs WHERE deadline >= ?`
+      ).bind(todayStr()).first(),
+      env.DB.prepare(
+        `SELECT university, COUNT(*) AS n FROM jobs WHERE deadline >= ? GROUP BY university ORDER BY university`
+      ).bind(todayStr()).all(),
+    ]);
+    if (!row || row.total === null || row.total === undefined) throw new Error("empty counts");
+    return {
+      total: row.total, phd: row.phd ?? 0, postdoc: row.postdoc ?? 0, unis: row.unis ?? 0,
+      date: todayStr(), perUni: perUniRow.results || [],
+    };
+  } catch {
+    // The hardcoded fallback is only true on its snapshot date; after that
+    // serve no counts rather than stale ones indefinitely.
+    if (todayStr() === GEO_SNAPSHOT_FALLBACK.date) return { ...GEO_SNAPSHOT_FALLBACK, perUni: [] };
+    return { total: null, phd: null, postdoc: null, unis: null, date: todayStr(), perUni: [] };
+  }
+}
+
+async function queryJobs(env, params) {
+  const today = todayStr();
+  const where = [`deadline >= ?`];
+  const binds = [today];
+  const type = (params.get("type") || "").toLowerCase();
+  const field = params.get("field") || "";
+  const uni = params.get("uni") || "";
+  const city = params.get("city") || "";
+  const q = (params.get("q") || "").trim().slice(0, 100);
+  if (type === "phd" || type === "postdoc") { where.push("type = ?"); binds.push(type); }
+  else if (type) { where.push("1 = 0"); } // unknown type value matches nothing, never "all"
+  if (field) { where.push("field = ?"); binds.push(field); }
+  if (uni) { where.push("university = ?"); binds.push(uni); }
+  if (city) { where.push("city = ?"); binds.push(city); }
+  if (q) {
+    // Escape LIKE wildcards so % and _ search literally, not as patterns.
+    const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+    where.push("(title LIKE ? ESCAPE '\\' OR department LIKE ? ESCAPE '\\' OR university LIKE ? ESCAPE '\\')");
+    binds.push(like, like, like);
+  }
+  const order = params.get("sort") === "latest" ? "deadline DESC, title ASC" : "deadline ASC, title ASC";
+  // Fetch one extra row so callers can flag truncation instead of silently
+  // reporting "500 found" if the board ever grows past the cap.
+  const sql = `SELECT * FROM jobs WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 501`;
+  const { results } = await env.DB.prepare(sql).bind(...binds).all();
+  return { rows: results.slice(0, 500), truncated: results.length > 500 };
+}
+
+async function distinctValues(env, column) {
+  const allowed = { field: "field", university: "university", city: "city" };
+  if (!allowed[column]) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT ${allowed[column]} AS v FROM jobs WHERE deadline >= ? AND ${allowed[column]} <> '' ORDER BY ${allowed[column]} COLLATE NOCASE`
+  ).bind(todayStr()).all();
+  return results.map((r) => r.v);
+}
+
+function jobCard(job) {
+  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc";
+  return `<article class="job" data-slug="${esc(job.slug)}">
+    <div class="job-top">
+      <span class="badge ${job.type === "phd" ? "badge-phd" : "badge-postdoc"}">${typeLabel}</span>
+      ${deadlineBadge(job.deadline)}
+      <span class="badge">${esc(job.field)}</span>
+    </div>
+    <h2><a href="/job/${esc(job.slug)}">${esc(job.title)}</a></h2>
+    <p class="meta">${esc(job.university)}${job.department ? ` · ${esc(job.department)}` : ""}<br>${esc(job.city)} · Deadline ${esc(job.deadline)}</p>
+    <div class="actions">
+      <a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">Apply on official site ↗</a>
+      <button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">☆ Save</button>
+      <a href="/job/${esc(job.slug)}">Details</a>
+    </div>
+  </article>`;
+}
+
+function options(values, current) {
+  return values
+    .map((v) => `<option value="${esc(v)}"${v === current ? " selected" : ""}>${esc(v)}</option>`)
+    .join("");
+}
+
+async function boardPage(request, env) {
+  const url = new URL(request.url);
+  const params = url.searchParams;
+  const [{ rows: jobs, truncated }, fields, unis, cities] = await Promise.all([
+    queryJobs(env, params),
+    distinctValues(env, "field"),
+    distinctValues(env, "university"),
+    distinctValues(env, "city"),
+  ]);
+  const totals = await env.DB.prepare(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN type='phd' THEN 1 ELSE 0 END) AS phd,
+            SUM(CASE WHEN type='postdoc' THEN 1 ELSE 0 END) AS postdoc,
+            COUNT(DISTINCT university) AS unis
+     FROM jobs WHERE deadline >= ?`
+  ).bind(todayStr()).first();
+
+  const type = params.get("type") || "";
+  const body = `
+<section class="hero-band">
+<h1>PhD and postdoc positions in Sweden</h1>
+<p>Every open doctoral and postdoctoral vacancy at Sweden's major universities, in one list sorted by closing date. We link straight to the official posting — you always apply at the university. Currently ${totals?.total ?? 0} open positions (${totals?.phd ?? 0} PhD, ${totals?.postdoc ?? 0} postdoc) across ${totals?.unis ?? 0} universities — snapshot ${todayStr()}, refreshed daily from the universities' own job portals.</p>
+</section>
+<div class="stats" aria-label="Board summary">
+<div class="stat"><b>${totals?.total ?? 0}</b><span>Open positions</span></div>
+<div class="stat"><b>${totals?.phd ?? 0}</b><span>PhD positions</span></div>
+<div class="stat"><b>${totals?.postdoc ?? 0}</b><span>Postdocs</span></div>
+<div class="stat"><b>${totals?.unis ?? 0}</b><span>Universities</span></div>
+</div>
+<section class="steps" aria-label="How it works">
+<div class="step"><b>1. Browse by deadline</b><p>Closing dates first, so nothing quietly expires while you deliberate.</p></div>
+<div class="step"><b>2. Save your shortlist</b><p>Star the positions you like. Your list stays on this device, no account needed.</p></div>
+<div class="step"><b>3. Apply at the university</b><p>Every button goes to the official posting, where the requirements and application form live.</p></div>
+</section>
+<section class="filters" aria-label="Search and filters">
+<form method="get" action="/">
+<div>
+<label for="q">Search title or department</label>
+<input id="q" name="q" type="search" value="${esc(params.get("q") || "")}" placeholder="e.g. machine learning, chemistry, epidemiology">
+</div>
+<div>
+<label for="type">Position type</label>
+<select id="type" name="type">
+<option value=""${type === "" ? " selected" : ""}>PhD and postdoc</option>
+<option value="phd"${type === "phd" ? " selected" : ""}>PhD positions only</option>
+<option value="postdoc"${type === "postdoc" ? " selected" : ""}>Postdocs only</option>
+</select>
+</div>
+<div>
+<label for="field">Field</label>
+<select id="field" name="field"><option value="">All fields</option>${options(fields, params.get("field") || "")}</select>
+</div>
+<div>
+<label for="uni">University</label>
+<select id="uni" name="uni"><option value="">All universities</option>${options(unis, params.get("uni") || "")}</select>
+</div>
+<div>
+<label for="city">City</label>
+<select id="city" name="city"><option value="">All cities</option>${options(cities, params.get("city") || "")}</select>
+</div>
+<div>
+<label for="sort">Sort by</label>
+<select id="sort" name="sort">
+<option value="soonest"${params.get("sort") !== "latest" ? " selected" : ""}>Closing soonest</option>
+<option value="latest"${params.get("sort") === "latest" ? " selected" : ""}>Closing latest</option>
+</select>
+</div>
+<div class="row2" style="grid-column:1/-1">
+<button type="submit">Search</button>
+<a class="btn btn-ghost" href="/">Clear filters</a>
+<label class="saved-toggle" for="saved-only"><input id="saved-only" type="checkbox"> Show my saved only</label>
+</div>
+</form>
+</section>
+<p class="results-meta" id="results-meta" aria-live="polite">${jobs.length} position${jobs.length === 1 ? "" : "s"} found · sorted by application deadline${truncated ? " · showing the first 500 — refine your filters to see the rest" : ""}</p>
+<section aria-label="Open positions">
+${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No positions match those filters</h2><p class="meta">Try clearing the city or field filter — Swedish PhD deadlines are short, so widening the net helps.</p><p><a class="btn" href="/">Show all open positions</a></p></div>`}
+</section>
+<section class="cta">
+<h2>Never miss a closing date</h2>
+<p>Save your preferences once and we will keep your shortlist criteria on file. Email alerts are not switched on yet — joining the list now means you are first in line when they launch.</p>
+<a class="btn" href="/alerts">Save my preferences</a>
+</section>`;
+  return htmlPage(
+    "Open PhD and postdoc positions in Sweden",
+    "Browse every open PhD (doctoral) and postdoc position at Sweden's major universities, sorted by application deadline. Apply on the official university posting.",
+    body,
+    "board",
+    200,
+    "/",
+    [
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "@id": `${CANONICAL_BASE}/#website`,
+        name: SITE,
+        url: `${CANONICAL_BASE}/`,
+        inLanguage: "en",
+        publisher: { "@id": `${CANONICAL_BASE}/#organization` },
+        potentialAction: {
+          "@type": "SearchAction",
+          target: `${CANONICAL_BASE}/?q={search_term_string}`,
+          "query-input": "required name=search_term_string",
+        },
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "@id": `${CANONICAL_BASE}/#organization`,
+        name: SITE,
+        url: `${CANONICAL_BASE}/`,
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        name: "Open PhD and postdoc positions in Sweden",
+        numberOfItems: jobs.length,
+        itemListElement: jobs.slice(0, 20).map((j, i) => ({
+          "@type": "ListItem",
+          position: i + 1,
+          url: `${CANONICAL_BASE}/job/${j.slug}`,
+        })),
+      },
+    ]
+  );
+}
+
+async function jobPage(env, slug) {
+  const job = await env.DB.prepare(`SELECT * FROM jobs WHERE slug = ?`).bind(slug).first();
+  if (!job) {
+    return htmlPage(
+      "Position not found",
+      "That listing is no longer on the board.",
+      `<h1>Position not found</h1><p>It may have closed or been removed from the university's vacancy page.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+      "board",
+      404
+    );
+  }
+  const { results: similar } = await env.DB.prepare(
+    `SELECT * FROM jobs WHERE deadline >= ? AND slug <> ? AND type = ? AND (field = ? OR university = ?)
+     ORDER BY (field = ?) DESC, deadline ASC LIMIT 5`
+  ).bind(todayStr(), job.slug, job.type, job.field, job.university, job.field).all();
+
+  const leftDays = daysLeft(job.deadline);
+  const expired = leftDays < 0;
+
+  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc position";
+  const rows = [
+    ["University", job.university],
+    ["Department", job.department || "—"],
+    ["City", job.city || "—"],
+    ["Field", job.field],
+    ["Application deadline", expired ? `${job.deadline} (closed)` : `${job.deadline} (${daysLeftText(leftDays)})`],
+    ...(job.reference_no ? [["Reference number", job.reference_no]] : []),
+    ["Listing source", `<a href="${esc(safeHref(job.source_url))}" target="_blank" rel="noopener">Official vacancy page ↗</a>`],
+  ]
+    .map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${String(v).startsWith("<a") ? v : esc(v)}</td></tr>`)
+    .join("");
+
+  const body = `
+<p class="crumbs"><a href="/">Open positions</a> / ${esc(job.university)} / ${esc(job.city)}</p>
+<div class="detail">
+<div class="job-top"><span class="badge ${job.type === "phd" ? "badge-phd" : "badge-postdoc"}">${typeLabel}</span>${deadlineBadge(job.deadline)}<span class="badge">${esc(job.field)}</span></div>
+<h1>${esc(job.title)}</h1>
+<table class="meta-table">${rows}</table>
+<div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+${expired
+    ? `<span class="badge badge-closed" style="font-size:14px;padding:8px 14px">This position's deadline has passed — applications are closed.</span>`
+    : `<a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">Apply on the official posting ↗</a>
+<button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">☆ Save</button>`}
+</div>
+${expired ? "" : `<div class="notice">This board only links to the official advert. Requirements, eligibility (for postdocs often a PhD awarded within the last few years), start date and salary are set by the university and stated in the official posting — read it in full before applying, and use its application form, not email.</div>`}
+</div>
+${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
+  return htmlPage(
+    `${job.title} — ${job.university}`,
+    `${typeLabel} at ${job.university} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
+    body,
+    "board",
+    200,
+    `/job/${job.slug}`,
+    [
+      jobPostingLd(job, SOURCES.find((s) => s.key === job.source)?.vacanciesUrl || null),
+      breadcrumbLd([
+        { name: "Open positions", url: `${CANONICAL_BASE}/` },
+        { name: job.university, url: `${CANONICAL_BASE}/?uni=${encodeURIComponent(job.university)}` },
+        { name: job.title, url: `${CANONICAL_BASE}/job/${job.slug}` },
+      ]),
+    ],
+    "article"
+  );
+}
+
+async function universitiesPage(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT university, type, city, COUNT(*) AS n FROM jobs WHERE deadline >= ?
+     GROUP BY university, type, city ORDER BY university, city`
+  ).bind(todayStr()).all();
+  const byUni = new Map();
+  for (const r of results) {
+    if (!byUni.has(r.university)) byUni.set(r.university, { phd: 0, postdoc: 0, cities: new Set() });
+    const entry = byUni.get(r.university);
+    entry[r.type] += r.n;
+    if (r.city) entry.cities.add(r.city);
+  }
+  const vacanciesByUni = new Map(SOURCES.map((s) => [s.university, s.vacanciesUrl]));
+  const cards = [...byUni.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([uni, v]) => {
+      const total = v.phd + v.postdoc;
+      return `<article class="uni-card">
+<h2>${esc(uni)}</h2>
+<p>${total} open: ${v.phd} PhD · ${v.postdoc} postdoc<br>About: ${esc([...v.cities].join(", "))}</p>
+<p><a class="btn" href="/?uni=${encodeURIComponent(uni)}">See positions here</a>
+<a href="${esc(vacanciesByUni.get(uni) || "/universities")}" target="_blank" rel="noopener">Official vacancies ↗</a></p>
+</article>`;
+    })
+    .join("\n");
+
+  const body = `
+<h1 class="page-title">Universities on this board</h1>
+<p style="color:var(--muted);max-width:760px">We refresh from the official vacancy pages of these universities every day and keep only PhD (doctoral) and postdoc listings. Other Swedish universities use different recruitment systems and are added as their feeds are verified.</p>
+<div class="uni-grid">${cards || `<p>No open positions right now. Check back tomorrow — the board refreshes daily.</p>`}</div>`;
+  const uniItems = [...byUni.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/?uni=${encodeURIComponent(uni)}` }));
+  return htmlPage(
+    "Universities",
+    "Swedish universities whose official PhD and postdoc vacancies are aggregated on this board.",
+    body,
+    "universities",
+    200,
+    "/universities",
+    [{ "@context": "https://schema.org", "@type": "ItemList", name: "Swedish universities on PhD & Postdoc Sweden", itemListElement: uniItems }]
+  );
+}
+
+function aboutPage() {
+  const body = `
+<h1 class="page-title">How to apply for a PhD or postdoc in Sweden</h1>
+<div class="job">
+<h2>PhD positions are jobs</h2>
+<p>A Swedish doctoral position is a salaried employment, usually four years full-time, combining research, doctoral courses and often some teaching or departmental duties. You are admitted to a doctoral programme <em>and</em> employed by the department — the advert covers both. Deadlines in the advert are hard deadlines.</p>
+<h2>Postdocs are fixed-term research jobs</h2>
+<p>A postdoc is a full-time, fixed-term research employment, commonly two to three years. A doctoral degree is required; many adverts additionally require the PhD to have been awarded within roughly the last three years and to have been earned outside the hiring university. Always check the eligibility window in the specific advert.</p>
+<h2>Where the application goes</h2>
+<p>You apply in the university's own recruitment system (most use Varbi) via the official posting linked from every listing here. Typical documents: CV, a short cover or personal letter explaining your fit, degree certificates and transcripts, and sometimes references or a publication list. The advert's own list governs — follow it exactly.</p>
+<h2>Before you apply</h2>
+<p>Confirm the deadline in the official posting (postings can close early), check whether Swedish is required for the role, and note the contact person named in the advert if you have a question. This board never charges fees and never collects applications.</p>
+</div>
+<div class="job">
+<h2>Sources refreshed daily</h2>
+<ul>
+${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="noopener">${esc(s.university)} vacancies ↗</a></li>`).join("")}
+</ul>
+</div>
+<div class="job">
+<h2>Frequently asked questions</h2>
+${FAQS.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("\n")}
+</div>`;
+  return htmlPage("How to apply", "How PhD (doctoral) and postdoc hiring works at Swedish universities, where applications go, and answers to common questions.", body, "about", 200, "/about", [faqLd()]);
+}
+
+function alertsPage(params) {
+  const ok = params.get("ok") === "1";
+  const err = params.get("e") || "";
+  const body = `
+<h1 class="page-title">Save your alert preferences</h1>
+<p style="color:var(--muted);max-width:700px">Tell us what you are looking for. We store your preferences on this board's database; email alerts are not switched on yet, and this form says so rather than pretending otherwise. When alerts launch, this list is who hears first.</p>
+${ok ? `<div class="notice" role="status">Saved — thank you. Your preferences are stored. (Email alerts are not live yet; nothing will be sent until they are.)</div>` : ""}
+${err === "invalid" ? `<div class="notice" role="alert">That email address did not look valid. Please check it and try again.</div>` : ""}
+${err === "rate" ? `<div class="notice" role="alert">This address has saved preferences several times today. Please wait a day before adding more.</div>` : ""}
+<form class="alert-form" method="post" action="/alerts">
+<label for="email">Email address</label>
+<input id="email" name="email" type="email" required autocomplete="email" placeholder="you@example.org">
+<label for="type_pref">Position type</label>
+<select id="type_pref" name="type_pref">
+<option value="all">PhD and postdoc</option>
+<option value="phd">PhD positions only</option>
+<option value="postdoc">Postdocs only</option>
+</select>
+<label for="field_pref">Field of interest (optional)</label>
+<input id="field_pref" name="field_pref" type="text" placeholder="e.g. machine learning, marine ecology">
+<label for="city_pref">Preferred city or university (optional)</label>
+<input id="city_pref" name="city_pref" type="text" placeholder="e.g. Uppsala, Lund, Stockholm">
+<div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
+<button type="submit">Save my preferences</button>
+</form>`;
+  return htmlPage("Alerts", "Save your PhD/postdoc alert preferences for Swedish universities.", body, "alerts", 200, "/alerts");
+}
+
+async function handleAlertPost(request, env) {
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.includes("application/x-www-form-urlencoded") && !contentType.includes("multipart/form-data")) {
+    return new Response("Unsupported content type", { status: 415 });
+  }
+  const base = siteBase(request);
+  const form = await request.formData();
+  const honeypot = form.get("website");
+  if (honeypot === null || String(honeypot)) {
+    // Missing or filled honeypot: same success answer as a real signup, store
+    // nothing. A real browser always submits the (empty) honeypot field.
+    return Response.redirect(`${base}/alerts?ok=1`, 303);
+  }
+  const origin = request.headers.get("origin");
+  if (origin) {
+    const allowedHosts = new Set([
+      new URL(request.url).host,
+      "studysweden.pages.dev",
+      "phd-postdoc-sweden.developer-hirai.workers.dev",
+    ]);
+    const fwdHost = request.headers.get("x-forwarded-host");
+    if (fwdHost) allowedHosts.add(fwdHost);
+    let originHost = null;
+    try { originHost = new URL(origin).host; } catch { originHost = null; }
+    if (!originHost || !allowedHosts.has(originHost)) {
+      return Response.redirect(`${base}/alerts?e=invalid`, 303);
+    }
+  }
+  const email = String(form.get("email") || "").trim().toLowerCase();
+  if (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return Response.redirect(`${base}/alerts?e=invalid`, 303);
+  }
+  const typePrefRaw = String(form.get("type_pref") || "all");
+  const typePref = ["phd", "postdoc"].includes(typePrefRaw) ? typePrefRaw : "all";
+  const fieldPref = String(form.get("field_pref") || "").trim().slice(0, 120);
+  const cityPref = String(form.get("city_pref") || "").trim().slice(0, 120);
+
+  const cutoff = new Date(Date.now() - 86400000).toISOString();
+  const recent = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM alerts WHERE email = ? AND created_at > ?`
+  ).bind(email, cutoff).first();
+  if ((recent?.n ?? 0) >= 3) {
+    return Response.redirect(`${base}/alerts?e=rate`, 303);
+  }
+  const globalRecent = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM alerts WHERE created_at > ?`
+  ).bind(cutoff).first();
+  if ((globalRecent?.n ?? 0) >= 100) {
+    return Response.redirect(`${base}/alerts?e=rate`, 303);
+  }
+  await env.DB.prepare(
+    `INSERT INTO alerts (email, type_pref, field_pref, city_pref, created_at) VALUES (?, ?, ?, ?, ?)`
+  ).bind(email, typePref, fieldPref, cityPref, new Date().toISOString()).run();
+  return Response.redirect(`${base}/alerts?ok=1`, 303);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (path === "/health") {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM jobs WHERE deadline >= ?`
+      ).bind(todayStr()).first().catch(() => null);
+      return jsonPage({ ok: true, open_positions: row?.n ?? null });
+    }
+
+    if (
+      (path === "/robots.txt" || path === "/sitemap.xml" || path === "/llms.txt" || path === "/llms-full.txt" || path === `/${INDEXNOW_KEY_FILE}`) &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      if (path === `/${INDEXNOW_KEY_FILE}`) {
+        return new Response(INDEXNOW_KEY, {
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+        });
+      }
+      if (path === "/llms.txt" || path === "/llms-full.txt") {
+        const snap = await geoSnapshot(env);
+        return new Response(path === "/llms.txt" ? buildLlmsTxt(snap) : buildLlmsFullTxt(snap), {
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+        });
+      }
+      if (path === "/robots.txt") {
+        // Owner decision 2026-12-08: AI search and training crawlers allowed.
+        // /api/ stays disallowed for all groups (llms.txt links /api/jobs for
+        // citation/data; the llms routes themselves are not under /api/).
+        const aiGroups = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "Claude-SearchBot", "PerplexityBot", "Google-Extended", "CCBot"]
+          .map((ua) => `User-agent: ${ua}\nAllow: /\nDisallow: /api/\n`)
+          .join("\n");
+        return new Response(
+          `# PhD & Postdoc Sweden — crawlers welcome, including AI search and training crawlers (owner decision 2026-12-08).
+# Machine-readable summary for AI/search agents: ${CANONICAL_BASE}/llms.txt (full text: ${CANONICAL_BASE}/llms-full.txt)
+User-agent: *
+Allow: /
+Disallow: /api/
+
+${aiGroups}
+Sitemap: ${CANONICAL_BASE}/sitemap.xml
+`,
+          { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS } }
+        );
+      }
+      const { results } = await env.DB.prepare(
+        `SELECT slug, last_seen, first_seen FROM jobs WHERE deadline >= ? ORDER BY deadline ASC`
+      ).bind(todayStr()).all();
+      return new Response(buildSitemapXml(results, todayStr()), {
+        headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+      });
+    }
+
+    if (path === "/api/jobs") {
+      const { rows: jobs, truncated } = await queryJobs(env, url.searchParams);
+      return jsonPage({ count: jobs.length, truncated, jobs });
+    }
+
+    if (path === "/api/refresh" && request.method === "POST") {
+      if (!env.REFRESH_TOKEN) return jsonPage({ ok: false, error: "refresh token not configured" }, 503);
+      if (request.headers.get("x-refresh-token") !== env.REFRESH_TOKEN) {
+        return jsonPage({ ok: false, error: "unauthorized" }, 401);
+      }
+      const result = await ingestAll(env);
+      return jsonPage({ ok: true, ...result });
+    }
+
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    if (path === "/" && isRead) return boardPage(request, env);
+
+    const jobMatch = path.match(/^\/job\/([a-z0-9-]+)$/);
+    if (jobMatch && isRead) return jobPage(env, jobMatch[1]);
+
+    if (path === "/universities" && isRead) return universitiesPage(env);
+    if (path === "/about" && isRead) return aboutPage();
+
+    if (path === "/alerts" && isRead) return alertsPage(url.searchParams);
+    if (path === "/alerts" && request.method === "POST") return handleAlertPost(request, env);
+
+    if (path === "/api/refresh") return jsonPage({ ok: false, error: "POST only" }, 405);
+
+    return htmlPage(
+      "Not found",
+      "That page does not exist on this board.",
+      `<h1>Not found</h1><p>The page you asked for is not on this board.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+      "",
+      404
+    );
+  },
+
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      ingestAll(env).catch((err) => {
+        console.error(JSON.stringify({ event: "ingest_failed", message: String(err?.message || err) }));
+      })
+    );
+  },
+};
