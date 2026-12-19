@@ -832,7 +832,7 @@ async function boardPage(request, env) {
 ${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No positions match those filters</h2><p class="meta">Try clearing the city or field filter. Swedish PhD deadlines are short, so a wider search usually finds more.</p><p><a class="btn" href="/">Show all open positions</a></p></div>`}
 </section>
 <section class="cta">
-<h2>Email alerts are coming</h2>
+<h2>Never miss a closing date</h2>
 <p>Email alerts aren't switched on yet. If you save what you're looking for now, you'll be among the first to get them when they start.</p>
 <a class="btn" href="/alerts">Save my preferences</a>
 </section>
