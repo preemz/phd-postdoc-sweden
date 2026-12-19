@@ -1133,7 +1133,10 @@ async function universityPage(env, slug) {
   }
   const mine = byUni.get(uni.name);
   const total = mine.phd + mine.postdoc + mine.researcher;
-  const cities = [...new Set(jobs.map((j) => j.city).filter(Boolean))];
+  // City cells can hold several places ("Stockholm och Södertälje").
+  const cities = [
+    ...new Set(jobs.flatMap((j) => (j.city || "").split(/\s*(?:,|\/|\boch\b|\band\b)\s*/)).map((c) => c.trim()).filter(Boolean)),
+  ];
   const today = todayStr();
   const title = `PhD, postdoc and researcher positions at ${uni.name}`;
   const intro = total
