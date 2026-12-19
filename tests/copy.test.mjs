@@ -155,3 +155,16 @@ test("/alerts is noindex", async () => {
   const { text } = await render("/alerts", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
   assert.match(text, /content="noindex, follow"/);
 });
+
+test("site is branded Research Jobs Sweden and keeps the former name as alternateName", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" };
+  const { raw } = await render("/support", env);
+  assert.match(raw, /<a class="brand" href="\/">Research Jobs Sweden<span class="dot">\.<\/span><\/a>/);
+  assert.match(raw, /<title>Support · Research Jobs Sweden<\/title>/);
+  assert.match(raw, /<h1 class="page-title">Support Research Jobs Sweden<\/h1>/);
+  const home = await render("/", env);
+  assert.match(home.raw, /"name":"Research Jobs Sweden","alternateName":"PhD & Postdoc Sweden"/);
+  const llms = await render("/llms.txt", env);
+  assert.match(llms.raw, /^# Research Jobs Sweden\n/);
+  assert.match(llms.raw, /called PhD & Postdoc Sweden until December 2026/);
+});

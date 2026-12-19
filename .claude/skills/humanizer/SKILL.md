@@ -571,7 +571,7 @@ Provide:
 
 ## In this repository
 
-This repository is PhD & Postdoc Sweden, a public board of PhD, postdoc and researcher vacancies at Swedish universities. Its readers are applicants, many of them reading English as a second language, so plain and direct beats clever.
+This repository is Research Jobs Sweden (called PhD & Postdoc Sweden until December 2026), a public board of PhD, postdoc and researcher vacancies at Swedish universities. Its readers are applicants, many of them reading English as a second language, so plain and direct beats clever.
 
 Where the copy lives:
 - `src/index.js` holds every page: the layout (header strip, nav, footer, cookie banner), the board hero and steps, the alerts form, job pages, `/universities`, `/about`, `FAQS`, `/support` with `NORDIC_ASK` and `COFFEE_ASK`, and the `llms.txt` and `llms-full.txt` builders. Meta descriptions and JSON-LD text are copy too.

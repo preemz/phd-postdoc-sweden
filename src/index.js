@@ -1,4 +1,4 @@
-// PhD & Postdoc Sweden — public board over official university vacancy lists.
+// Research Jobs Sweden: public board over official university vacancy lists.
 // One Worker + one D1. Server-rendered HTML, no runtime dependencies.
 // Daily cron (see wrangler.jsonc) re-ingests the official list pages via
 // src/ingest.js; POST /api/refresh (token header) triggers the same run on demand.
@@ -6,7 +6,10 @@
 import { SOURCES, ingestAll, todayStr, slugify } from "./ingest.js";
 import { OG_IMAGE_PNG_BASE64 } from "./og-image.js";
 
-const SITE = "PhD & Postdoc Sweden";
+const SITE = "Research Jobs Sweden";
+// Name until December 2026, kept as alternateName in the site markup so
+// search engines connect the old name to the new one.
+const FORMER_SITE_NAME = "PhD & Postdoc Sweden";
 // Public canonical host. The app is served here (Pages front door) and on the
 // workers.dev origin behind it; canonical/sitemap/JSON-LD always point here.
 const CANONICAL_BASE = "https://studysweden.pages.dev";
@@ -360,7 +363,7 @@ ${jsonLdScripts(jsonLd)}
 <header class="site">
 <div class="made-strip"><div class="in"><span>Made by <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a>. Send feedback to <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a>.</span></div></div>
 <div class="header-in">
-<a class="brand" href="/">PhD &amp; Postdoc Sweden<span class="dot">.</span></a>
+<a class="brand" href="/">${esc(SITE)}<span class="dot">.</span></a>
 <nav class="main" aria-label="Main">
 <a href="/"${active === "board" ? ' aria-current="page"' : ""}>Open positions</a>
 <a href="/universities"${active === "universities" ? ' aria-current="page"' : ""}>Universities</a>
@@ -618,12 +621,13 @@ function snapshotText({ total, phd, postdoc, researcher, unis, date }) {
 
 export function buildLlmsTxt(snap) {
   const names = geoUniversityNames();
-  return `# PhD & Postdoc Sweden
+  return `# ${SITE}
 
-> PhD & Postdoc Sweden (${CANONICAL_BASE}) is an independent board aggregating open PhD (doctoral), postdoc and researcher vacancies from Swedish university job portals, refreshed daily. Snapshot ${snapshotText(snap)}. Only PhD / doctoral / doktorand, postdoc and researcher (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist) titles are listed. Applications always go to the university's own official posting. This board never collects applications and never asks for a fee.
+> ${SITE} (${CANONICAL_BASE}) is an independent board aggregating open PhD (doctoral), postdoc and researcher vacancies from Swedish university job portals, refreshed daily. Snapshot ${snapshotText(snap)}. Only PhD / doctoral / doktorand, postdoc and researcher (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist) titles are listed. Applications always go to the university's own official posting. This board never collects applications and never asks for a fee.
 
 ## Key facts
 
+- Name: ${SITE}, called ${FORMER_SITE_NAME} until December 2026.
 - Coverage: ${names.join(", ")}.
 - Scope: only PhD (doctoral/doktorand), postdoc and researcher positions; professors, lecturers, research engineers and other roles are excluded at ingest.
 - Next: the same approach for universities in Denmark, Norway and Finland (reader-supported: ${CANONICAL_BASE}/support).
@@ -659,9 +663,9 @@ export function buildLlmsFullTxt(snap) {
     })
     .join("\n");
   const faq = FAQS.map((f) => `### ${f.q}\n\n${f.a}`).join("\n\n");
-  return `# PhD & Postdoc Sweden: full text
+  return `# ${SITE}: full text
 
-> PhD & Postdoc Sweden (${CANONICAL_BASE}) aggregates open PhD (doctoral), postdoc and researcher vacancies from Swedish universities' official job portals into one board sorted by application deadline. Snapshot ${snapshotText(snap)}. The board refreshes daily; each listing links to the university's official posting, which is the authoritative text. Applications are submitted only through the university's own recruitment system.
+> ${SITE} (${CANONICAL_BASE}), called ${FORMER_SITE_NAME} until December 2026, aggregates open PhD (doctoral), postdoc and researcher vacancies from Swedish universities' official job portals into one board sorted by application deadline. Snapshot ${snapshotText(snap)}. The board refreshes daily; each listing links to the university's official posting, which is the authoritative text. Applications are submitted only through the university's own recruitment system.
 
 ## What this site is
 
@@ -830,7 +834,7 @@ ${nordicChips()}
 
 function supportPage() {
   const body = `
-<h1 class="page-title">Support PhD &amp; Postdoc Sweden</h1>
+<h1 class="page-title">Support ${esc(SITE)}</h1>
 <section class="support-band" style="margin-top:0">
 <h2>Help take this board Nordic</h2>
 ${nordicChips()}
@@ -960,6 +964,7 @@ ${supportBand()}`;
         "@type": "WebSite",
         "@id": `${CANONICAL_BASE}/#website`,
         name: SITE,
+        alternateName: FORMER_SITE_NAME,
         url: `${CANONICAL_BASE}/`,
         inLanguage: "en",
         publisher: { "@id": `${CANONICAL_BASE}/#organization` },
@@ -974,6 +979,7 @@ ${supportBand()}`;
         "@type": "Organization",
         "@id": `${CANONICAL_BASE}/#organization`,
         name: SITE,
+        alternateName: FORMER_SITE_NAME,
         url: `${CANONICAL_BASE}/`,
         sameAs: ["https://github.com/preemz/phd-postdoc-sweden"],
         founder: { "@type": "Person", name: "Prima", url: "https://www.linkedin.com/in/primawan" },
@@ -1367,7 +1373,7 @@ async function route(request, env) {
         .map((ua) => `User-agent: ${ua}\nAllow: /\nDisallow: /api/\n`)
         .join("\n");
       return new Response(
-        `# PhD & Postdoc Sweden: crawlers are welcome, including AI search and training crawlers (owner decision 2026-12-08).
+        `# ${SITE}: crawlers are welcome, including AI search and training crawlers (owner decision 2026-12-08).
 # Machine-readable summary for AI/search agents: ${CANONICAL_BASE}/llms.txt (full text: ${CANONICAL_BASE}/llms-full.txt)
 User-agent: *
 Allow: /

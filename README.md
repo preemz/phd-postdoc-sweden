@@ -1,4 +1,6 @@
-# PhD & Postdoc Sweden
+# Research Jobs Sweden
+
+Called PhD & Postdoc Sweden until December 2026. The repository, Worker and D1 database keep the old `phd-postdoc-sweden` name.
 
 A public board of open PhD (doctoral), postdoc and researcher vacancies at Swedish universities, in one list sorted by closing date. Every listing links to the university's official posting. The board never collects applications and never charges a fee.
 
