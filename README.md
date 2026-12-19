@@ -1,16 +1,17 @@
 # PhD & Postdoc Sweden
 
-A public board of every open **PhD (doctoral)** and **postdoc** vacancy at Sweden's major universities, in one list sorted by closing date. Every listing links straight to the university's official posting — the board never collects applications and never charges a fee.
+A public board of every open **PhD (doctoral)**, **postdoc** and **researcher** vacancy at Swedish universities, in one list sorted by closing date. Every listing links straight to the university's official posting — the board never collects applications and never charges a fee.
 
 **Live: https://studysweden.pages.dev**
 
 ## What it does
 
-- Aggregates official Swedish university vacancy pages daily and keeps only PhD/doctoral and postdoc roles.
-- Search and filter by position type, field, university and city; lists are sorted by deadline with urgency badges ("Closes today", "3 days left").
+- Aggregates official Swedish university vacancy pages daily and keeps only PhD/doctoral, postdoc and researcher roles.
+- Search and filter by position type (PhD / postdoc / researcher), field, university and city; lists are sorted by deadline with urgency badges ("Closes today", "3 days left").
 - Each listing has a detail page with deadline, department, city, reference number where the university publishes one, and a link to the official application page.
 - Visitors can star positions into a shortlist stored on their own device — no accounts, no tracking. Optional storage only after cookie consent.
 - `/alerts` saves email-alert preferences (email sending is not wired up yet; the page says so).
+- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" donation page; the board and job pages carry a short version of the same ask.
 
 ## Stack
 
@@ -20,20 +21,30 @@ A public board of every open **PhD (doctoral)** and **postdoc** vacancy at Swede
 
 ## Sources
 
-14 official vacancy lists, all server-rendered pages or public JSON, no API keys:
+32 official vacancy lists, all server-rendered pages or public JSON, no API keys:
 
 | System | Universities |
 | --- | --- |
-| Varbi portals | Uppsala, Stockholm, Umeå, Karolinska Institutet, Lund, Karlstad, Mid Sweden, University West |
+| Varbi portals | Uppsala, Stockholm, Umeå, Karolinska Institutet, Lund, Karlstad, Mid Sweden, University West, Halmstad, Kristianstad, Swedish Defence University, Marie Cederschiöld, Sophiahemmet, Gävle, Jönköping |
+| Varbi public jobs API | Stockholm School of Economics |
 | KTH vacancy table | KTH Royal Institute of Technology |
-| ReachMee list page | University of Gothenburg, Chalmers |
+| ReachMee list page | University of Gothenburg, Chalmers, Luleå, Blekinge (BTH), SLU, Mälardalen, Södertörn, Borås, Skövde, GIH |
 | ReachMee cards | Malmö University |
 | Public JSON listings API | Linköping University |
-| Custom cards | Örebro University |
+| Platsbanken / JobTech search API | Linnaeus University (lnu.se serves bots a challenge page; apply links still go to LNU's own posting) |
+| Custom pages | Örebro University (cards), Dalarna University (form-POST vacancy block) |
 
-Only titles matching PhD/doctoral/doktorand or postdoc/postdoktor are kept — professors, lecturers, technicians and admin roles are dropped at ingest. Rows past their deadline are deleted on every run and never shown.
+Kept roles:
 
-Ingest is per-source isolated: one failing source neither aborts the refresh nor prunes its existing rows, and a source that parses to zero open rows is treated as "markup changed" and skipped rather than wiping that university. Withdrawn postings are pruned per source on each successful run. Deadlines come only from the deadline cell/label, never a row-wide first-date fallback. "Today" is the Europe/Stockholm calendar date.
+- **PhD**: PhD / doctoral / doktorand / forskarstuderande.
+- **Postdoc**: postdoc / postdoktor / postdoctoral (checked first, so "postdoctoral researcher" is a postdoc).
+- **Researcher**: researcher / forskare (incl. assistant, associate, senior, guest), research assistant / forskningsassistent / forskarassistent, research fellow / associate / scientist, staff scientist.
+
+Professors, lecturers, adjunkter, amanuenser, research engineers / forskningsingenjörer, coordinators, administrators and other support roles are dropped at ingest. Rows past their deadline are deleted on every run and never shown.
+
+Ingest is per-source isolated: one failing source neither aborts the refresh nor prunes its existing rows. A source counts as OK when its list parses to at least one valid listing (title + deadline) of any role — so a small university with nothing relevant open today is a real "zero" and its withdrawn rows are pruned — while a page with no parseable listings at all is treated as "markup changed" and skipped rather than wiping that university. Pruning (expired rows everywhere + withdrawn rows of OK sources) is a single D1 query per run. Deadlines come only from the deadline cell/label, never a row-wide first-date fallback. "Today" is the Europe/Stockholm calendar date. HTML entities (`J&ouml;nk&ouml;ping`, `&#229;`) are decoded once at ingest.
+
+**Plan limits.** Each daily run makes one fetch per source plus one D1 upsert per source with open rows and one prune (32 sources → ≤ 33 queries). The Workers Free plan allows 50 fetch subrequests and 50 D1 queries per invocation, so it tops out around 45 sources, and its 10 ms CPU budget is tight: parsing all 32 lists (~3.6 MB) measured ~12 ms CPU locally. If the cron logs CPU-limit errors, move to the Workers Paid plan (or shard sources across several crons). The Nordic expansion needs the Paid plan. The board renders up to 1,000 rows per page (Sweden is ~580 with researcher roles); the Nordic expansion will need pagination.
 
 ## SEO / AEO
 
@@ -50,7 +61,8 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/universities` | Coverage per university |
 | `/about` | How Swedish PhD/postdoc hiring works + FAQ |
 | `/alerts` | Save alert preferences (GET form, POST submit) |
-| `/api/jobs` | JSON list, same filters as the board (`?type=phd&field=Chemistry&q=…`) |
+| `/support` | Nordic expansion + "buy us a coffee" donation link |
+| `/api/jobs` | JSON list, same filters as the board (`?type=phd\|postdoc\|researcher&field=Chemistry&q=…`) |
 | `/api/refresh` | `POST` with `x-refresh-token` runs ingest on demand (401 without, 503 if secret unset) |
 | `/health` | `{ok, open_positions}` |
 | `/sitemap.xml`, `/robots.txt`, `/llms.txt`, `/llms-full.txt` | SEO/AEO endpoints |
@@ -66,10 +78,14 @@ npm run ingest:local      # fetch official lists -> local D1
 ./node_modules/.bin/wrangler dev        # http://localhost:8787
 ```
 
+## Donations ("buy us a coffee")
+
+Set `DONATE_URL` in `wrangler.jsonc` → `vars` to your donation page and redeploy. Recommended: a free **Ko-fi** page (`https://ko-fi.com/<name>`) — 0% platform fee on one-off donations (only the PayPal/Stripe processing fee), donors need no account, and the "coffee" framing is built in. Alternatives: a **Stripe Payment Link** with Swish enabled (cheapest for Swedish donors, needs a Stripe account) or **Buy Me a Coffee** (5% fee). The value must be an `https://` URL; when it is empty the site shows no donate button and `/support` says the link is coming. It is a plain outbound link — no third-party widget script, so the CSP stays unchanged. Note: `vars` in `wrangler.jsonc` overwrite dashboard-set variables on each `wrangler deploy`, so set it in the file.
+
 ## Deploy
 
 ```bash
-./node_modules/.bin/wrangler d1 migrations apply phd-postdoc-sweden --remote
+./node_modules/.bin/wrangler d1 migrations apply phd-postdoc-sweden --remote   # includes 0002: adds the 'researcher' type
 npm run ingest:remote     # populate from the official lists
 printf '%s' "$REFRESH_TOKEN" | ./node_modules/.bin/wrangler secret put REFRESH_TOKEN
 ./node_modules/.bin/wrangler deploy
@@ -84,6 +100,6 @@ Verify live after deploy (a green deploy exit code is not verification): `/healt
 
 - Titles and deadlines are copied from the universities' official list pages at ingest time. A posting can close early or be edited; the official advert always governs.
 - Field is classified from title + department keywords (EN/SV) — a browsing aid, not an official category.
-- Adding a university = one entry in `SOURCES` in `src/ingest.js` (Varbi, KTH-style, ReachMee and the JSON sources already share parsers); other recruitment systems need a small parser addition.
+- Adding a university = one entry in `SOURCES` in `src/ingest.js` (Varbi tenants: `kind: "varbi"`; ReachMee "main" list pages: `kind: "reachmee"` with a `city`; KTH-style and JSON sources already share parsers) plus its EN/SV names in `UNI_ALIASES`; other recruitment systems need a small parser addition.
 - Pages *Functions* silently did not fire under wrangler 4.171 in this layout (static assets served instead) — the Advanced-Mode `public/_worker.js` proxy is the working pattern.
 - Made by [Prima](https://www.linkedin.com/in/primawan). Feedback: work.primawan@gmail.com.

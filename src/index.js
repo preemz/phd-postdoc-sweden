@@ -18,7 +18,34 @@ const INDEXNOW_KEY_FILE = `${INDEXNOW_KEY}.txt`;
 
 // Fallback snapshot for /llms.txt if the D1 count query ever fails; the
 // handler normally renders live counts labelled with today's date.
-const GEO_SNAPSHOT_FALLBACK = { total: 278, phd: 171, postdoc: 107, unis: 14, date: "2026-12-08" };
+const GEO_SNAPSHOT_FALLBACK = { total: 278, phd: 171, postdoc: 107, researcher: 0, unis: 14, date: "2026-12-08" };
+
+// Position types (must match TYPES / the jobs.type CHECK constraint).
+const TYPE_LABEL = { phd: "PhD position", postdoc: "Postdoc", researcher: "Researcher role" };
+const TYPE_LONG = { phd: "PhD position", postdoc: "Postdoc position", researcher: "Researcher position" };
+
+function typeBadge(type) {
+  const known = Object.hasOwn(TYPE_LABEL, type);
+  return `<span class="badge${known ? ` badge-${type}` : ""}">${esc(known ? TYPE_LABEL[type] : type)}</span>`;
+}
+
+// Optional donation link ("buy us a coffee"): a Ko-fi / Buy Me a Coffee /
+// Stripe Payment Link URL set as the DONATE_URL var in wrangler.jsonc.
+// Empty or non-https = no donate button anywhere; /support then says the
+// link is coming instead of pointing at nothing. Read from env per request.
+let donateUrl = "";
+
+export function donateHref(raw) {
+  const v = String(raw ?? "").trim();
+  if (!v.startsWith("https://")) return "";
+  return safeHref(v) === "#" ? "" : v;
+}
+
+// Target for "buy us a coffee" links: the payment page when configured,
+// otherwise the explanatory /support page.
+function coffeeHref() {
+  return donateUrl || "/support";
+}
 
 function esc(s) {
   return String(s ?? "")
@@ -176,6 +203,16 @@ footer.site a{color:var(--yellow)}
 .cookie-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 .cookie-in p{margin:0;max-width:640px;font-size:14px}
 .cookie-actions{display:flex;gap:10px;flex-wrap:wrap}
+.badge-researcher{background:#F6E3F0}
+.support-band{background:var(--blue-dark);color:#DCEBF5;border-radius:20px;padding:22px;margin:18px 0 0}
+.support-band h2{margin:0 0 6px;font-size:20px;color:var(--yellow)}
+.support-band p{margin:0 0 12px;max-width:760px}
+.btn-coffee{background:var(--yellow);color:#0B2F4A}
+.btn-coffee:hover{background:#e6b800;color:#0B2F4A}
+.support-line{font-size:14px;color:var(--muted);margin:0 0 18px}
+.nordic{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.nordic span{background:rgba(255,255,255,.12);border-radius:999px;padding:3px 12px;font-size:13px;font-weight:700}
+.nordic span.live{background:var(--yellow);color:#0B2F4A}
 @media (max-width:760px){.hero-band h1{font-size:30px}}
 @media (max-width:760px){
   .filters form{grid-template-columns:1fr 1fr}
@@ -227,12 +264,13 @@ ${jsonLdScripts(jsonLd)}
 <a href="/universities"${active === "universities" ? ' aria-current="page"' : ""}>Universities</a>
 <a href="/about"${active === "about" ? ' aria-current="page"' : ""}>How to apply</a>
 <a href="/alerts"${active === "alerts" ? ' aria-current="page"' : ""}>Alerts</a>
+<a href="/support"${active === "support" ? ' aria-current="page"' : ""}>☕ Support</a>
 <span class="saved-pill" title="Saved on this device">★ <span id="saved-count">0</span> saved</span>
 </nav>
 </div></header>
 <main>${body}</main>
 <footer class="site"><div class="footer-in">
-<p>Independent board, not affiliated with the universities listed. Vacancies are taken from the universities' official vacancy pages and refreshed daily; a posting can close early and the official advert always governs. You always apply on the university's own site — this board never asks for a fee.</p>
+<p>Independent board, not affiliated with the universities listed. Vacancies are taken from the universities' official vacancy pages and recruitment systems and refreshed daily; a posting can close early and the official advert always governs. You always apply on the university's own site — this board never asks for a fee.</p>
 <p>This site sets no tracking or advertising cookies. The only optional storage is remembering the positions you save, on this device only — and only if you accept it below. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
 </div></footer>
 <div id="cookie-banner" class="cookie-banner" hidden role="region" aria-label="Cookie consent">
@@ -342,7 +380,7 @@ function jsonPage(obj, status = 200) {
 // --- SEO / AEO structured-data builders (pure, unit-tested) ---
 
 export function jobPostingLd(job, orgUrl) {
-  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc position";
+  const typeLabel = TYPE_LONG[job.type] || "Research position";
   const ld = {
     "@context": "https://schema.org",
     "@type": "JobPosting",
@@ -387,6 +425,7 @@ export function buildSitemapXml(rows, today) {
     { loc: "/universities", lastmod: today },
     { loc: "/about", lastmod: today },
     { loc: "/alerts", lastmod: today },
+    { loc: "/support", lastmod: today },
   ];
   for (const r of rows) urls.push({ loc: `/job/${r.slug}`, lastmod: r.last_seen || r.first_seen || today });
   const body = urls
@@ -409,6 +448,10 @@ export const FAQS = [
   {
     q: "What is a postdoc position in Sweden?",
     a: "A postdoc is a fixed-term, full-time research employment for someone who already holds a doctorate (PhD), commonly for two to three years. Many adverts require the PhD to have been awarded within roughly the last three years, and some require it to be from a different university. Always check the eligibility window in the specific advert.",
+  },
+  {
+    q: "Which researcher roles are listed besides PhD and postdoc positions?",
+    a: "Research positions at Swedish universities: researcher / forskare (including assistant, associate and senior researcher), research assistant / forskningsassistent, research fellow and staff scientist. Research assistant roles typically do not require a doctorate and can be a step towards a PhD; researcher roles usually do. Research engineers, coordinators and other support roles are not listed. The official advert states the exact requirements.",
   },
   {
     q: "Do I need to speak Swedish for a PhD or postdoc in Sweden?",
@@ -439,7 +482,9 @@ export function faqLd() {
 
 function sourceSystemLabel(s) {
   if (s.kind === "varbi") return "Varbi";
-  if (["gu", "chalmers", "mau"].includes(s.key)) return "ReachMee";
+  if (s.kind === "reachmee" || ["gu", "chalmers", "mau"].includes(s.key)) return "ReachMee";
+  if (s.kind === "varbi-api") return "Varbi (public API)";
+  if (s.kind === "jobtech") return "Platsbanken / JobTech API (Swedish Public Employment Service)";
   if (s.key === "liu") return "JSON API";
   return "Official vacancies page";
 }
@@ -448,16 +493,23 @@ function geoUniversityNames() {
   return [...new Set(SOURCES.map((s) => s.university))].sort((a, b) => a.localeCompare(b));
 }
 
-export function buildLlmsTxt({ total, phd, postdoc, unis, date }) {
+function snapshotText({ total, phd, postdoc, researcher, unis, date }) {
+  return total === null
+    ? "counts unavailable right now"
+    : `${date}: ${total} open positions (${phd} PhD, ${postdoc} postdoc, ${researcher ?? 0} researcher) across ${unis} universities`;
+}
+
+export function buildLlmsTxt(snap) {
   const names = geoUniversityNames();
   return `# PhD & Postdoc Sweden
 
-> PhD & Postdoc Sweden (${CANONICAL_BASE}) is an independent board aggregating open PhD (doctoral) and postdoc vacancies from Swedish university job portals, refreshed daily. Snapshot ${total === null ? "counts unavailable right now" : `${date}: ${total} open positions (${phd} PhD, ${postdoc} postdoc) across ${unis} universities`}. Only PhD / doctoral / doktorand and postdoc titles are listed. Applications always go to the university's own official posting — this board never collects applications and never asks for a fee.
+> PhD & Postdoc Sweden (${CANONICAL_BASE}) is an independent board aggregating open PhD (doctoral), postdoc and researcher vacancies from Swedish university job portals, refreshed daily. Snapshot ${snapshotText(snap)}. Only PhD / doctoral / doktorand, postdoc and researcher (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist) titles are listed. Applications always go to the university's own official posting — this board never collects applications and never asks for a fee.
 
 ## Key facts
 
 - Coverage: ${names.join(", ")}.
-- Scope: only PhD (doctoral/doktorand) and postdoc positions; professors, lecturers and other roles are excluded at ingest.
+- Scope: only PhD (doctoral/doktorand), postdoc and researcher positions; professors, lecturers, research engineers and other roles are excluded at ingest.
+- Next: the same approach for universities in Denmark, Norway and Finland (reader-supported: ${CANONICAL_BASE}/support).
 - Refresh: daily from the universities' official vacancy pages; a posting can close early and the official advert always governs.
 - Applications: submit through the university's own recruitment system via the official posting linked from every listing.
 - Data: public JSON at ${CANONICAL_BASE}/api/jobs (counts change daily); this file is rendered live with a snapshot date.
@@ -465,18 +517,20 @@ export function buildLlmsTxt({ total, phd, postdoc, unis, date }) {
 
 ## Pages
 
-- [Open PhD and postdoc positions in Sweden](${CANONICAL_BASE}/): every open doctoral and postdoctoral vacancy sorted by application deadline, with live counts.
+- [Open PhD, postdoc and researcher positions in Sweden](${CANONICAL_BASE}/): every open doctoral, postdoctoral and researcher vacancy sorted by application deadline, with live counts.
 - [Universities](${CANONICAL_BASE}/universities): the universities on this board with open-position counts per university.
 - [How to apply](${CANONICAL_BASE}/about): how Swedish PhD/postdoc hiring works, where applications go, and an FAQ.
-- [Jobs JSON API](${CANONICAL_BASE}/api/jobs): machine-readable list of open positions (title, university, department, city, field, deadline, official apply URL).
+- [Jobs JSON API](${CANONICAL_BASE}/api/jobs): machine-readable list of open positions (title, type, university, department, city, field, deadline, official apply URL).
+- [Support](${CANONICAL_BASE}/support): the planned Nordic expansion and how readers can chip in for server costs.
 
 ## Optional
 
-- [llms-full.txt](${CANONICAL_BASE}/llms-full.txt): fuller text — how Swedish PhD/postdoc hiring works, per-source coverage, FAQ answers, and data endpoints.
+- [llms-full.txt](${CANONICAL_BASE}/llms-full.txt): fuller text — how Swedish PhD/postdoc/researcher hiring works, per-source coverage, FAQ answers, and data endpoints.
 `;
 }
 
-export function buildLlmsFullTxt({ total, phd, postdoc, unis, date, perUni = [] }) {
+export function buildLlmsFullTxt(snap) {
+  const { date, perUni = [] } = snap;
   const countByUni = new Map(perUni.map((r) => [r.university, r.n]));
   const coverage = [...SOURCES]
     .sort((a, b) => a.university.localeCompare(b.university))
@@ -489,17 +543,18 @@ export function buildLlmsFullTxt({ total, phd, postdoc, unis, date, perUni = [] 
   const faq = FAQS.map((f) => `### ${f.q}\n\n${f.a}`).join("\n\n");
   return `# PhD & Postdoc Sweden — full text
 
-> PhD & Postdoc Sweden (${CANONICAL_BASE}) aggregates open PhD (doctoral) and postdoc vacancies from Swedish universities' official job portals into one board sorted by application deadline. Snapshot ${total === null ? "counts unavailable right now" : `${date}: ${total} open positions (${phd} PhD, ${postdoc} postdoc) across ${unis} universities`}. The board refreshes daily; each listing links to the university's official posting, which is the authoritative text. Applications are submitted only through the university's own recruitment system.
+> PhD & Postdoc Sweden (${CANONICAL_BASE}) aggregates open PhD (doctoral), postdoc and researcher vacancies from Swedish universities' official job portals into one board sorted by application deadline. Snapshot ${snapshotText(snap)}. The board refreshes daily; each listing links to the university's official posting, which is the authoritative text. Applications are submitted only through the university's own recruitment system.
 
 ## What this site is
 
-An independent, unaffiliated board. It lists only PhD / doctoral / doktorand and postdoc titles: during daily ingest, professors, lecturers, administrators and other roles on the same portal pages are dropped. Every listing shows university, department, city, field, application deadline and a link to the official advert ("Apply on official site"). This board never collects applications, never charges a fee, and sets no tracking or advertising cookies.
+An independent, unaffiliated board. It lists only PhD / doctoral / doktorand, postdoc and researcher titles (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist): during daily ingest, professors, lecturers, research engineers, administrators and other roles on the same portal pages are dropped. Every listing shows university, department, city, field, application deadline and a link to the official advert ("Apply on official site"). This board never collects applications, never charges a fee, and sets no tracking or advertising cookies.
 
 ## How Swedish PhD and postdoc hiring works
 
 - PhD positions are jobs. A Swedish doctoral position is a salaried employment at the university, usually four years full-time under a collective agreement, combining research and doctoral courses with some teaching or departmental duties. The person is both admitted to a doctoral programme and employed by the department; the advert covers both.
 - Postdocs are fixed-term research jobs. A postdoc is a full-time, fixed-term research employment for someone who already holds a doctorate, commonly two to three years. Many adverts require the PhD to have been awarded within roughly the last three years, and some require it to be from a different university than the hiring one — always check the specific advert.
 - Deadlines are hard. Each advert carries its own deadline, often a few weeks after publication, and late applications are not accepted. The board sorts by closing date, soonest first, and flags deadlines within 7 and 30 days.
+- Researcher roles. Research assistant (forskningsassistent) roles typically do not require a doctorate and can be a step towards a PhD; researcher (forskare) roles usually require one. They are often fixed-term and project-funded.
 - Language. Many research positions are advertised and conducted in English, but some roles (teaching, clinical work, supervision) require Swedish. The advert states any language requirement.
 
 ## Where applications go
@@ -512,7 +567,7 @@ Counts below are a snapshot on ${date} and change daily; ${CANONICAL_BASE}/api/j
 
 ${coverage}
 
-Universities are added only when their official vacancy feed is verified; the board does not claim to cover every Swedish university.
+Universities are added only when their official vacancy feed is verified; the board does not claim to cover every Swedish university. Planned next: universities in Denmark, Norway and Finland, funded by reader support (${CANONICAL_BASE}/support).
 
 ## FAQ
 
@@ -540,6 +595,7 @@ async function geoSnapshot(env) {
         `SELECT COUNT(*) AS total,
                 SUM(CASE WHEN type='phd' THEN 1 ELSE 0 END) AS phd,
                 SUM(CASE WHEN type='postdoc' THEN 1 ELSE 0 END) AS postdoc,
+                SUM(CASE WHEN type='researcher' THEN 1 ELSE 0 END) AS researcher,
                 COUNT(DISTINCT university) AS unis
          FROM jobs WHERE deadline >= ?`
       ).bind(todayStr()).first(),
@@ -549,16 +605,18 @@ async function geoSnapshot(env) {
     ]);
     if (!row || row.total === null || row.total === undefined) throw new Error("empty counts");
     return {
-      total: row.total, phd: row.phd ?? 0, postdoc: row.postdoc ?? 0, unis: row.unis ?? 0,
+      total: row.total, phd: row.phd ?? 0, postdoc: row.postdoc ?? 0, researcher: row.researcher ?? 0, unis: row.unis ?? 0,
       date: todayStr(), perUni: perUniRow.results || [],
     };
   } catch {
     // The hardcoded fallback is only true on its snapshot date; after that
     // serve no counts rather than stale ones indefinitely.
     if (todayStr() === GEO_SNAPSHOT_FALLBACK.date) return { ...GEO_SNAPSHOT_FALLBACK, perUni: [] };
-    return { total: null, phd: null, postdoc: null, unis: null, date: todayStr(), perUni: [] };
+    return { total: null, phd: null, postdoc: null, researcher: null, unis: null, date: todayStr(), perUni: [] };
   }
 }
+
+const MAX_ROWS = 1000;
 
 async function queryJobs(env, params) {
   const today = todayStr();
@@ -569,7 +627,7 @@ async function queryJobs(env, params) {
   const uni = params.get("uni") || "";
   const city = params.get("city") || "";
   const q = (params.get("q") || "").trim().slice(0, 100);
-  if (type === "phd" || type === "postdoc") { where.push("type = ?"); binds.push(type); }
+  if (Object.hasOwn(TYPE_LABEL, type)) { where.push("type = ?"); binds.push(type); }
   else if (type) { where.push("1 = 0"); } // unknown type value matches nothing, never "all"
   if (field) { where.push("field = ?"); binds.push(field); }
   if (uni) { where.push("university = ?"); binds.push(uni); }
@@ -582,10 +640,12 @@ async function queryJobs(env, params) {
   }
   const order = params.get("sort") === "latest" ? "deadline DESC, title ASC" : "deadline ASC, title ASC";
   // Fetch one extra row so callers can flag truncation instead of silently
-  // reporting "500 found" if the board ever grows past the cap.
-  const sql = `SELECT * FROM jobs WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 501`;
+  // reporting "N found" if the board ever grows past the cap. (Sweden with
+  // researcher roles is ~500 open rows; the Nordic expansion will need
+  // pagination rather than a higher cap.)
+  const sql = `SELECT * FROM jobs WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ${MAX_ROWS + 1}`;
   const { results } = await env.DB.prepare(sql).bind(...binds).all();
-  return { rows: results.slice(0, 500), truncated: results.length > 500 };
+  return { rows: results.slice(0, MAX_ROWS), truncated: results.length > MAX_ROWS };
 }
 
 async function distinctValues(env, column) {
@@ -598,10 +658,9 @@ async function distinctValues(env, column) {
 }
 
 function jobCard(job) {
-  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc";
   return `<article class="job" data-slug="${esc(job.slug)}">
     <div class="job-top">
-      <span class="badge ${job.type === "phd" ? "badge-phd" : "badge-postdoc"}">${typeLabel}</span>
+      ${typeBadge(job.type)}
       ${deadlineBadge(job.deadline)}
       <span class="badge">${esc(job.field)}</span>
     </div>
@@ -621,6 +680,66 @@ function options(values, current) {
     .join("");
 }
 
+// Nordic-expansion ask, shown on the board and the /support page.
+const NORDIC_ASK =
+  "Next up: Denmark, Norway and Finland. We are taking the same approach — official university vacancy lists, refreshed daily, one list sorted by deadline — to the Nordic universities. That means many more sources fetched every day, a bigger database and more server capacity than the free hosting tier allows.";
+const COFFEE_ASK =
+  "If this list helped you, a token of gratitude to pay for a coffee will not hurt. Every coffee goes towards the servers for the Nordic expansion.";
+
+function coffeeButton(label = "☕ Buy us a coffee") {
+  if (!donateUrl) return "";
+  return `<a class="btn btn-coffee" href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`;
+}
+
+function nordicChips() {
+  return `<div class="nordic" aria-label="Coverage"><span class="live">🇸🇪 Sweden — live</span><span>🇩🇰 Denmark — next</span><span>🇳🇴 Norway — next</span><span>🇫🇮 Finland — next</span></div>`;
+}
+
+function supportBand() {
+  return `<section class="support-band" aria-label="Support this board">
+<h2>Help take this board Nordic</h2>
+${nordicChips()}
+<p>${esc(NORDIC_ASK)}</p>
+<p>${esc(COFFEE_ASK)}</p>
+<p>${coffeeButton()} <a href="/support" style="color:#fff;margin-left:8px">Why we ask</a></p>
+</section>`;
+}
+
+function supportPage() {
+  const body = `
+<h1 class="page-title">Support PhD &amp; Postdoc Sweden</h1>
+<section class="support-band" style="margin-top:0">
+<h2>Help take this board Nordic</h2>
+${nordicChips()}
+<p>This board is free, has no ads and never charges a fee to apply — and it stays that way.</p>
+<p>${esc(NORDIC_ASK)}</p>
+<p>${esc(COFFEE_ASK)}</p>
+<p>${donateUrl ? coffeeButton() : `<b>The donation link is being set up — check back soon.</b>`}</p>
+</section>
+<div class="job" style="margin-top:18px">
+<h2>What a coffee pays for</h2>
+<ul>
+<li><b>The daily refresh.</b> Every morning the board fetches ${SOURCES.length} official vacancy lists in Sweden. Denmark, Norway and Finland add dozens more — past what a single free-tier run may fetch and write.</li>
+<li><b>The database and pages.</b> Every open position, its job page, the search filters and the public JSON API.</li>
+<li><b>New parsers.</b> Each university recruitment system needs its own reader, and markup changes need fixing quickly so no deadline is missed.</li>
+</ul>
+<h2>Good to know</h2>
+<ul>
+<li>Support is optional and unlocks nothing — every listing stays free for everyone.</li>
+<li>Payments are handled entirely by the payment provider; this site never sees your card or bank details.</li>
+<li>Can't chip in? Sharing the board with someone who is applying helps just as much.</li>
+</ul>
+</div>`;
+  return htmlPage(
+    "Support",
+    "Help fund the expansion of this free PhD, postdoc and researcher board to universities in Denmark, Norway and Finland — buy us a coffee.",
+    body,
+    "support",
+    200,
+    "/support"
+  );
+}
+
 async function boardPage(request, env) {
   const url = new URL(request.url);
   const params = url.searchParams;
@@ -634,6 +753,7 @@ async function boardPage(request, env) {
     `SELECT COUNT(*) AS total,
             SUM(CASE WHEN type='phd' THEN 1 ELSE 0 END) AS phd,
             SUM(CASE WHEN type='postdoc' THEN 1 ELSE 0 END) AS postdoc,
+            SUM(CASE WHEN type='researcher' THEN 1 ELSE 0 END) AS researcher,
             COUNT(DISTINCT university) AS unis
      FROM jobs WHERE deadline >= ?`
   ).bind(todayStr()).first();
@@ -641,13 +761,14 @@ async function boardPage(request, env) {
   const type = params.get("type") || "";
   const body = `
 <section class="hero-band">
-<h1>PhD and postdoc positions in Sweden</h1>
-<p>Every open doctoral and postdoctoral vacancy at Sweden's major universities, in one list sorted by closing date. We link straight to the official posting — you always apply at the university. Currently ${totals?.total ?? 0} open positions (${totals?.phd ?? 0} PhD, ${totals?.postdoc ?? 0} postdoc) across ${totals?.unis ?? 0} universities — snapshot ${todayStr()}, refreshed daily from the universities' own job portals.</p>
+<h1>PhD, postdoc and researcher positions in Sweden</h1>
+<p>Every open doctoral, postdoctoral and researcher vacancy at Sweden's universities, in one list sorted by closing date. We link straight to the official posting — you always apply at the university. Currently ${totals?.total ?? 0} open positions (${totals?.phd ?? 0} PhD, ${totals?.postdoc ?? 0} postdoc, ${totals?.researcher ?? 0} researcher) across ${totals?.unis ?? 0} universities — snapshot ${todayStr()}, refreshed daily from the universities' own job portals.</p>
 </section>
 <div class="stats" aria-label="Board summary">
 <div class="stat"><b>${totals?.total ?? 0}</b><span>Open positions</span></div>
 <div class="stat"><b>${totals?.phd ?? 0}</b><span>PhD positions</span></div>
 <div class="stat"><b>${totals?.postdoc ?? 0}</b><span>Postdocs</span></div>
+<div class="stat"><b>${totals?.researcher ?? 0}</b><span>Researcher roles</span></div>
 <div class="stat"><b>${totals?.unis ?? 0}</b><span>Universities</span></div>
 </div>
 <section class="steps" aria-label="How it works">
@@ -664,9 +785,10 @@ async function boardPage(request, env) {
 <div>
 <label for="type">Position type</label>
 <select id="type" name="type">
-<option value=""${type === "" ? " selected" : ""}>PhD and postdoc</option>
+<option value=""${type === "" ? " selected" : ""}>All position types</option>
 <option value="phd"${type === "phd" ? " selected" : ""}>PhD positions only</option>
 <option value="postdoc"${type === "postdoc" ? " selected" : ""}>Postdocs only</option>
+<option value="researcher"${type === "researcher" ? " selected" : ""}>Researcher roles only</option>
 </select>
 </div>
 <div>
@@ -695,7 +817,7 @@ async function boardPage(request, env) {
 </div>
 </form>
 </section>
-<p class="results-meta" id="results-meta" aria-live="polite">${jobs.length} position${jobs.length === 1 ? "" : "s"} found · sorted by application deadline${truncated ? " · showing the first 500 — refine your filters to see the rest" : ""}</p>
+<p class="results-meta" id="results-meta" aria-live="polite">${jobs.length} position${jobs.length === 1 ? "" : "s"} found · sorted by application deadline${truncated ? " · showing the first ${MAX_ROWS} — refine your filters to see the rest" : ""}</p>
 <section aria-label="Open positions">
 ${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No positions match those filters</h2><p class="meta">Try clearing the city or field filter — Swedish PhD deadlines are short, so widening the net helps.</p><p><a class="btn" href="/">Show all open positions</a></p></div>`}
 </section>
@@ -703,10 +825,11 @@ ${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No position
 <h2>Never miss a closing date</h2>
 <p>Save your preferences once and we will keep your shortlist criteria on file. Email alerts are not switched on yet — joining the list now means you are first in line when they launch.</p>
 <a class="btn" href="/alerts">Save my preferences</a>
-</section>`;
+</section>
+${supportBand()}`;
   return htmlPage(
-    "Open PhD and postdoc positions in Sweden",
-    "Browse every open PhD (doctoral) and postdoc position at Sweden's major universities, sorted by application deadline. Apply on the official university posting.",
+    "Open PhD, postdoc and researcher positions in Sweden",
+    "Browse every open PhD (doctoral), postdoc and researcher position at Swedish universities, sorted by application deadline. Apply on the official university posting.",
     body,
     "board",
     200,
@@ -736,7 +859,7 @@ ${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No position
       {
         "@context": "https://schema.org",
         "@type": "ItemList",
-        name: "Open PhD and postdoc positions in Sweden",
+        name: "Open PhD, postdoc and researcher positions in Sweden",
         numberOfItems: jobs.length,
         itemListElement: jobs.slice(0, 20).map((j, i) => ({
           "@type": "ListItem",
@@ -767,7 +890,7 @@ async function jobPage(env, slug) {
   const leftDays = daysLeft(job.deadline);
   const expired = leftDays < 0;
 
-  const typeLabel = job.type === "phd" ? "PhD position" : "Postdoc position";
+  const typeLabel = TYPE_LONG[job.type] || "Research position";
   const rows = [
     ["University", job.university],
     ["Department", job.department || "—"],
@@ -783,7 +906,7 @@ async function jobPage(env, slug) {
   const body = `
 <p class="crumbs"><a href="/">Open positions</a> / ${esc(job.university)} / ${esc(job.city)}</p>
 <div class="detail">
-<div class="job-top"><span class="badge ${job.type === "phd" ? "badge-phd" : "badge-postdoc"}">${typeLabel}</span>${deadlineBadge(job.deadline)}<span class="badge">${esc(job.field)}</span></div>
+<div class="job-top">${typeBadge(job.type)}${deadlineBadge(job.deadline)}<span class="badge">${esc(job.field)}</span></div>
 <h1>${esc(job.title)}</h1>
 <table class="meta-table">${rows}</table>
 <div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
@@ -793,6 +916,7 @@ ${expired
 <button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">☆ Save</button>`}
 </div>
 ${expired ? "" : `<div class="notice">This board only links to the official advert. Requirements, eligibility (for postdocs often a PhD awarded within the last few years), start date and salary are set by the university and stated in the official posting — read it in full before applying, and use its application form, not email.</div>`}
+<p class="support-line">Found this useful? We are taking the board to Denmark, Norway and Finland — <a href="${esc(coffeeHref())}"${donateUrl ? ' target="_blank" rel="noopener"' : ""}>☕ buy us a coffee</a> to help with the servers.</p>
 </div>
 ${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
   return htmlPage(
@@ -819,22 +943,24 @@ async function universitiesPage(env) {
     `SELECT university, type, city, COUNT(*) AS n FROM jobs WHERE deadline >= ?
      GROUP BY university, type, city ORDER BY university, city`
   ).bind(todayStr()).all();
-  const byUni = new Map();
+  // Every covered university gets a card, even with nothing open today, so
+  // coverage is visible; counts come from the open rows.
+  const byUni = new Map(SOURCES.map((s) => [s.university, { phd: 0, postdoc: 0, researcher: 0, cities: new Set() }]));
   for (const r of results) {
-    if (!byUni.has(r.university)) byUni.set(r.university, { phd: 0, postdoc: 0, cities: new Set() });
+    if (!byUni.has(r.university)) byUni.set(r.university, { phd: 0, postdoc: 0, researcher: 0, cities: new Set() });
     const entry = byUni.get(r.university);
-    entry[r.type] += r.n;
+    if (r.type in entry) entry[r.type] += r.n;
     if (r.city) entry.cities.add(r.city);
   }
   const vacanciesByUni = new Map(SOURCES.map((s) => [s.university, s.vacanciesUrl]));
   const cards = [...byUni.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([uni, v]) => {
-      const total = v.phd + v.postdoc;
+      const total = v.phd + v.postdoc + v.researcher;
       return `<article class="uni-card">
 <h2>${esc(uni)}</h2>
-<p>${total} open: ${v.phd} PhD · ${v.postdoc} postdoc<br>About: ${esc([...v.cities].join(", "))}</p>
-<p><a class="btn" href="/?uni=${encodeURIComponent(uni)}">See positions here</a>
+<p>${total ? `${total} open: ${v.phd} PhD · ${v.postdoc} postdoc · ${v.researcher} researcher<br>About: ${esc([...v.cities].join(", "))}` : "Nothing open right now — checked daily."}</p>
+<p>${total ? `<a class="btn" href="/?uni=${encodeURIComponent(uni)}">See positions here</a>` : ""}
 <a href="${esc(vacanciesByUni.get(uni) || "/universities")}" target="_blank" rel="noopener">Official vacancies ↗</a></p>
 </article>`;
     })
@@ -842,14 +968,15 @@ async function universitiesPage(env) {
 
   const body = `
 <h1 class="page-title">Universities on this board</h1>
-<p style="color:var(--muted);max-width:760px">We refresh from the official vacancy pages of these universities every day and keep only PhD (doctoral) and postdoc listings. Other Swedish universities use different recruitment systems and are added as their feeds are verified.</p>
+<p style="color:var(--muted);max-width:760px">We refresh from the official vacancy pages of these ${byUni.size} universities every day and keep only PhD (doctoral), postdoc and researcher listings. Other Swedish universities use different recruitment systems and are added as their feeds are verified. Next: Denmark, Norway and Finland — <a href="/support">help fund it</a>.</p>
 <div class="uni-grid">${cards || `<p>No open positions right now. Check back tomorrow — the board refreshes daily.</p>`}</div>`;
   const uniItems = [...byUni.entries()]
+    .filter(([, v]) => v.phd + v.postdoc + v.researcher > 0)
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/?uni=${encodeURIComponent(uni)}` }));
   return htmlPage(
     "Universities",
-    "Swedish universities whose official PhD and postdoc vacancies are aggregated on this board.",
+    "Swedish universities whose official PhD, postdoc and researcher vacancies are aggregated on this board.",
     body,
     "universities",
     200,
@@ -860,12 +987,14 @@ async function universitiesPage(env) {
 
 function aboutPage() {
   const body = `
-<h1 class="page-title">How to apply for a PhD or postdoc in Sweden</h1>
+<h1 class="page-title">How to apply for a PhD, postdoc or researcher role in Sweden</h1>
 <div class="job">
 <h2>PhD positions are jobs</h2>
 <p>A Swedish doctoral position is a salaried employment, usually four years full-time, combining research, doctoral courses and often some teaching or departmental duties. You are admitted to a doctoral programme <em>and</em> employed by the department — the advert covers both. Deadlines in the advert are hard deadlines.</p>
 <h2>Postdocs are fixed-term research jobs</h2>
 <p>A postdoc is a full-time, fixed-term research employment, commonly two to three years. A doctoral degree is required; many adverts additionally require the PhD to have been awarded within roughly the last three years and to have been earned outside the hiring university. Always check the eligibility window in the specific advert.</p>
+<h2>Researcher roles</h2>
+<p>Universities also hire researchers (forskare — including assistant, associate and senior researchers), research assistants (forskningsassistent), research fellows and staff scientists, usually fixed-term and funded by a research project. Research assistant roles typically do not require a doctorate and can be a good step towards a PhD; researcher roles usually require one. The advert states the requirements.</p>
 <h2>Where the application goes</h2>
 <p>You apply in the university's own recruitment system (most use Varbi) via the official posting linked from every listing here. Typical documents: CV, a short cover or personal letter explaining your fit, degree certificates and transcripts, and sometimes references or a publication list. The advert's own list governs — follow it exactly.</p>
 <h2>Before you apply</h2>
@@ -881,7 +1010,7 @@ ${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="
 <h2>Frequently asked questions</h2>
 ${FAQS.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("\n")}
 </div>`;
-  return htmlPage("How to apply", "How PhD (doctoral) and postdoc hiring works at Swedish universities, where applications go, and answers to common questions.", body, "about", 200, "/about", [faqLd()]);
+  return htmlPage("How to apply", "How PhD (doctoral), postdoc and researcher hiring works at Swedish universities, where applications go, and answers to common questions.", body, "about", 200, "/about", [faqLd()]);
 }
 
 function alertsPage(params) {
@@ -898,9 +1027,10 @@ ${err === "rate" ? `<div class="notice" role="alert">This address has saved pref
 <input id="email" name="email" type="email" required autocomplete="email" placeholder="you@example.org">
 <label for="type_pref">Position type</label>
 <select id="type_pref" name="type_pref">
-<option value="all">PhD and postdoc</option>
+<option value="all">All position types</option>
 <option value="phd">PhD positions only</option>
 <option value="postdoc">Postdocs only</option>
+<option value="researcher">Researcher roles only</option>
 </select>
 <label for="field_pref">Field of interest (optional)</label>
 <input id="field_pref" name="field_pref" type="text" placeholder="e.g. machine learning, marine ecology">
@@ -909,7 +1039,7 @@ ${err === "rate" ? `<div class="notice" role="alert">This address has saved pref
 <div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
 <button type="submit">Save my preferences</button>
 </form>`;
-  return htmlPage("Alerts", "Save your PhD/postdoc alert preferences for Swedish universities.", body, "alerts", 200, "/alerts");
+  return htmlPage("Alerts", "Save your PhD, postdoc and researcher alert preferences for Swedish universities.", body, "alerts", 200, "/alerts");
 }
 
 async function handleAlertPost(request, env) {
@@ -945,7 +1075,7 @@ async function handleAlertPost(request, env) {
     return Response.redirect(`${base}/alerts?e=invalid`, 303);
   }
   const typePrefRaw = String(form.get("type_pref") || "all");
-  const typePref = ["phd", "postdoc"].includes(typePrefRaw) ? typePrefRaw : "all";
+  const typePref = Object.hasOwn(TYPE_LABEL, typePrefRaw) ? typePrefRaw : "all";
   const fieldPref = String(form.get("field_pref") || "").trim().slice(0, 120);
   const cityPref = String(form.get("city_pref") || "").trim().slice(0, 120);
 
@@ -972,6 +1102,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    donateUrl = donateHref(env.DONATE_URL);
 
     if (path === "/health") {
       const row = await env.DB.prepare(
@@ -1045,6 +1176,7 @@ Sitemap: ${CANONICAL_BASE}/sitemap.xml
 
     if (path === "/universities" && isRead) return universitiesPage(env);
     if (path === "/about" && isRead) return aboutPage();
+    if (path === "/support" && isRead) return supportPage();
 
     if (path === "/alerts" && isRead) return alertsPage(url.searchParams);
     if (path === "/alerts" && request.method === "POST") return handleAlertPost(request, env);
