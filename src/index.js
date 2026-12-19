@@ -3,7 +3,8 @@
 // Daily cron (see wrangler.jsonc) re-ingests the official list pages via
 // src/ingest.js; POST /api/refresh (token header) triggers the same run on demand.
 
-import { SOURCES, ingestAll, todayStr } from "./ingest.js";
+import { SOURCES, ingestAll, todayStr, slugify } from "./ingest.js";
+import { OG_IMAGE_PNG_BASE64 } from "./og-image.js";
 
 const SITE = "PhD & Postdoc Sweden";
 // Public canonical host. The app is served here (Pages front door) and on the
@@ -23,6 +24,88 @@ const GEO_SNAPSHOT_FALLBACK = { total: 278, phd: 171, postdoc: 107, researcher: 
 // Position types (must match TYPES / the jobs.type CHECK constraint).
 const TYPE_LABEL = { phd: "PhD position", postdoc: "Postdoc", researcher: "Researcher role" };
 const TYPE_LONG = { phd: "PhD position", postdoc: "Postdoc position", researcher: "Researcher position" };
+// Swedish doctoral and postdoc employment is always fixed-term; researcher
+// roles can be either, so they carry no employment type.
+const FIXED_TERM = new Set(["phd", "postdoc"]);
+
+// University home pages (keys match SOURCES). Used as hiringOrganization.sameAs
+// in JobPosting markup and linked from each university page.
+const UNI_SITES = {
+  "varbi-uu": "https://www.uu.se/",
+  "varbi-su": "https://www.su.se/",
+  "varbi-umu": "https://www.umu.se/",
+  "varbi-ki": "https://ki.se/",
+  "varbi-lu": "https://www.lu.se/",
+  "varbi-kau": "https://www.kau.se/",
+  "varbi-miun": "https://www.miun.se/",
+  "varbi-hv": "https://www.hv.se/",
+  "varbi-hh": "https://www.hh.se/",
+  "varbi-hkr": "https://www.hkr.se/",
+  "varbi-fhs": "https://www.fhs.se/",
+  "varbi-mchs": "https://www.mchs.se/",
+  "varbi-shh": "https://www.shh.se/",
+  "varbi-hig": "https://www.hig.se/",
+  "varbi-ju": "https://ju.se/",
+  kth: "https://www.kth.se/",
+  gu: "https://www.gu.se/",
+  chalmers: "https://www.chalmers.se/",
+  ltu: "https://www.ltu.se/",
+  bth: "https://www.bth.se/",
+  slu: "https://www.slu.se/",
+  mdu: "https://www.mdu.se/",
+  sh: "https://www.sh.se/",
+  hb: "https://www.hb.se/",
+  his: "https://www.his.se/",
+  gih: "https://www.gih.se/",
+  sse: "https://www.hhs.se/",
+  lnu: "https://lnu.se/",
+  du: "https://www.du.se/",
+  liu: "https://liu.se/",
+  oru: "https://www.oru.se/",
+  mau: "https://mau.se/",
+};
+
+export function uniSlug(name) {
+  return slugify(name).replace(/^the-/, "");
+}
+
+// One entry per university on the board, in SOURCES order.
+export const UNIVERSITIES = SOURCES.map((s) => ({
+  name: s.university,
+  slug: uniSlug(s.university),
+  source: s,
+  website: UNI_SITES[s.key] || null,
+}));
+const UNI_BY_SLUG = new Map(UNIVERSITIES.map((u) => [u.slug, u]));
+const UNI_BY_NAME = new Map(UNIVERSITIES.map((u) => [u.name, u]));
+
+// Board page for a university; unknown names fall back to the board filter.
+export function uniPath(name) {
+  const u = UNI_BY_NAME.get(name);
+  return u ? `/universities/${u.slug}` : `/?uni=${encodeURIComponent(name)}`;
+}
+
+// UTC offset of Europe/Stockholm on a date ("+01:00" in winter, "+02:00" in
+// summer), so a deadline ends at 23:59 Swedish time in the markup.
+export function stockholmOffset(date) {
+  const name =
+    new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Stockholm", timeZoneName: "longOffset" })
+      .formatToParts(new Date(`${date}T12:00:00Z`))
+      .find((part) => part.type === "timeZoneName")?.value || "";
+  const m = /GMT([+-]\d{2}:\d{2})/.exec(name);
+  return m ? m[1] : "+01:00";
+}
+
+let ogBytes = null;
+function ogImageBytes() {
+  ogBytes ||= Uint8Array.from(atob(OG_IMAGE_PNG_BASE64), (c) => c.charCodeAt(0));
+  return ogBytes;
+}
+
+function joinAnd(items) {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
 
 function typeBadge(type) {
   const known = Object.hasOwn(TYPE_LABEL, type);
@@ -214,6 +297,8 @@ footer.site a{color:var(--yellow)}
 .btn-coffee{background:var(--yellow);color:#0B2F4A}
 .btn-coffee:hover{background:#e6b800;color:#0B2F4A}
 .btn-swish{background:transparent;color:#fff;border:2px solid #fff}
+.uni-links{columns:2;column-gap:28px;padding-left:18px;margin:0}
+.uni-links li{margin:0 0 6px;break-inside:avoid}
 .pay-buttons{display:flex;flex-wrap:wrap;gap:10px}
 .btn-swish:hover{background:rgba(255,255,255,.12);color:#fff}
 .pay-note{font-size:13px;color:#BFD9EA;margin:-4px 0 0}
@@ -226,6 +311,7 @@ footer.site a{color:var(--yellow)}
   .filters form{grid-template-columns:1fr 1fr}
   .steps{grid-template-columns:1fr}
   .uni-grid{grid-template-columns:1fr}
+  .uni-links{columns:1}
   .hero h1{font-size:27px}
 }
 `;
@@ -240,7 +326,10 @@ function jsonLdScripts(data) {
 
 function layout({ title, description, body, active = "", path = null, jsonLd = null, ogType = "website", noindex = false }) {
   const canonical = path ? `${CANONICAL_BASE}${path}` : null;
-  const fullTitle = `${title} · ${SITE}`;
+  // Google shows about 60 characters of a title; long page titles drop the
+  // site name rather than lose their own words.
+  const brandTitle = `${title} · ${SITE}`;
+  const fullTitle = brandTitle.length > 70 ? title : brandTitle;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -256,7 +345,12 @@ ${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ""}
 <meta property="og:description" content="${esc(description)}">
 ${canonical ? `<meta property="og:url" content="${esc(canonical)}">` : ""}
 <meta property="og:locale" content="en">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="${CANONICAL_BASE}/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PhD, postdoc and researcher jobs at Swedish universities, updated every morning">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${CANONICAL_BASE}/og.png">
 <meta name="twitter:title" content="${esc(fullTitle)}">
 <meta name="twitter:description" content="${esc(description)}">
 ${jsonLdScripts(jsonLd)}
@@ -364,9 +458,9 @@ const SECURITY_HEADERS = {
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 };
 
-function htmlPage(title, description, body, active, status = 200, path = null, jsonLd = null, ogType = "website") {
+function htmlPage(title, description, body, active, status = 200, path = null, jsonLd = null, ogType = "website", opts = {}) {
   return new Response(
-    layout({ title, description, body, active, path, jsonLd, ogType, noindex: status >= 400 }),
+    layout({ title, description, body, active, path, jsonLd, ogType, noindex: status >= 400 || Boolean(opts.noindex) }),
     {
       headers: {
         "content-type": "text/html; charset=utf-8",
@@ -387,7 +481,7 @@ function jsonPage(obj, status = 200) {
 
 // --- SEO / AEO structured-data builders (pure, unit-tested) ---
 
-export function jobPostingLd(job, orgUrl) {
+export function jobPostingLd(job, orgSite) {
   const typeLabel = TYPE_LONG[job.type] || "Research position";
   const ld = {
     "@context": "https://schema.org",
@@ -395,12 +489,14 @@ export function jobPostingLd(job, orgUrl) {
     title: job.title,
     description: `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
     datePosted: job.published_on || job.first_seen,
-    validThrough: `${job.deadline}T23:59:59Z`,
-    employmentType: "FULL_TIME",
+    validThrough: `${job.deadline}T23:59:59${stockholmOffset(job.deadline)}`,
+    ...(FIXED_TERM.has(job.type) ? { employmentType: "TEMPORARY" } : {}),
+    // Applications go through the university's own system, not this page.
+    directApply: false,
     hiringOrganization: {
       "@type": "Organization",
       name: job.university,
-      ...(orgUrl ? { sameAs: orgUrl } : {}),
+      ...(orgSite ? { sameAs: orgSite } : {}),
     },
     jobLocation: {
       "@type": "Place",
@@ -427,17 +523,30 @@ export function breadcrumbLd(items) {
   };
 }
 
+// lastmod only where it means something: the board and the universities hub
+// change daily; a job page and a university page change when a position is
+// first seen (last_seen moves every morning, so it would make every date
+// look new and Google would stop trusting them). /about and /support carry
+// no date. /alerts is noindex and left out.
 export function buildSitemapXml(rows, today) {
+  const uniLastmod = new Map();
+  for (const r of rows) {
+    if (!r.university || !UNI_BY_NAME.has(r.university)) continue;
+    const seen = r.first_seen || today;
+    if (!uniLastmod.has(r.university) || seen > uniLastmod.get(r.university)) uniLastmod.set(r.university, seen);
+  }
   const urls = [
     { loc: "/", lastmod: today },
     { loc: "/universities", lastmod: today },
-    { loc: "/about", lastmod: today },
-    { loc: "/alerts", lastmod: today },
-    { loc: "/support", lastmod: today },
+    { loc: "/about" },
+    { loc: "/support" },
+    ...[...uniLastmod.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, lastmod]) => ({ loc: uniPath(name), lastmod })),
   ];
-  for (const r of rows) urls.push({ loc: `/job/${r.slug}`, lastmod: r.last_seen || r.first_seen || today });
+  for (const r of rows) urls.push({ loc: `/job/${r.slug}`, lastmod: r.first_seen || today });
   const body = urls
-    .map((u) => `  <url><loc>${CANONICAL_BASE}${u.loc}</loc><lastmod>${u.lastmod}</lastmod></url>`)
+    .map((u) => `  <url><loc>${CANONICAL_BASE}${u.loc}</loc>${u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : ""}</url>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
 }
@@ -527,6 +636,7 @@ export function buildLlmsTxt(snap) {
 
 - [Open PhD, postdoc and researcher positions in Sweden](${CANONICAL_BASE}/): every open doctoral, postdoctoral and researcher vacancy sorted by application deadline, with live counts.
 - [Universities](${CANONICAL_BASE}/universities): the universities on this board with open-position counts per university.
+- University pages (${CANONICAL_BASE}/universities/<name>, for example ${CANONICAL_BASE}${uniPath("Uppsala University")}): every open position at one university, sorted by deadline.
 - [How to apply](${CANONICAL_BASE}/about): how Swedish PhD, postdoc and researcher hiring works, where applications go, and an FAQ.
 - [Jobs JSON API](${CANONICAL_BASE}/api/jobs): machine-readable list of open positions (title, type, university, department, city, field, deadline, official apply URL).
 - [Support](${CANONICAL_BASE}/support): the planned Nordic expansion and how readers can chip in for server costs.
@@ -545,7 +655,7 @@ export function buildLlmsFullTxt(snap) {
     .map((s) => {
       const n = countByUni.get(s.university);
       const count = n === undefined ? "no open snapshot count" : `${n} open on ${date}`;
-      return `- ${s.university}: ${sourceSystemLabel(s)}; official vacancies: ${s.vacanciesUrl}; ${count}.`;
+      return `- ${s.university}: ${sourceSystemLabel(s)}; official vacancies: ${s.vacanciesUrl}; board page: ${CANONICAL_BASE}${uniPath(s.university)}; ${count}.`;
     })
     .join("\n");
   const faq = FAQS.map((f) => `### ${f.q}\n\n${f.a}`).join("\n\n");
@@ -865,6 +975,8 @@ ${supportBand()}`;
         "@id": `${CANONICAL_BASE}/#organization`,
         name: SITE,
         url: `${CANONICAL_BASE}/`,
+        sameAs: ["https://github.com/preemz/phd-postdoc-sweden"],
+        founder: { "@type": "Person", name: "Prima", url: "https://www.linkedin.com/in/primawan" },
       },
       {
         "@context": "https://schema.org",
@@ -902,10 +1014,11 @@ async function jobPage(env, slug) {
 
   const typeLabel = TYPE_LONG[job.type] || "Research position";
   const rows = [
-    ["University", job.university],
+    ["University", `<a href="${esc(uniPath(job.university))}">${esc(job.university)}</a>`],
     ["Department", job.department || "Not stated"],
     ["City", job.city || "Not stated"],
     ["Field", job.field],
+    ...(FIXED_TERM.has(job.type) ? [["Employment", "Fixed-term"]] : []),
     ["Application deadline", expired ? `${job.deadline} (closed)` : `${job.deadline} (${daysLeftText(leftDays)})`],
     ...(job.reference_no ? [["Reference number", job.reference_no]] : []),
     ["Listing source", `<a href="${esc(safeHref(job.source_url))}" target="_blank" rel="noopener">Official vacancy page ↗</a>`],
@@ -914,7 +1027,7 @@ async function jobPage(env, slug) {
     .join("");
 
   const body = `
-<p class="crumbs"><a href="/">Open positions</a> / ${esc(job.university)} / ${esc(job.city)}</p>
+<p class="crumbs"><a href="/">Open positions</a> / <a href="${esc(uniPath(job.university))}">${esc(job.university)}</a> / ${esc(job.city)}</p>
 <div class="detail">
 <div class="job-top">${typeBadge(job.type)}${deadlineBadge(job.deadline)}<span class="badge">${esc(job.field)}</span></div>
 <h1>${esc(job.title)}</h1>
@@ -927,20 +1040,21 @@ ${expired
 </div>
 ${expired ? "" : `<div class="notice">This board only links to the official advert. The university sets the requirements, eligibility (for postdocs, often a PhD awarded within the last few years), start date and salary, and the official posting states them. Read it in full before you apply, and use its application form rather than email.</div>`}
 <p class="support-line">If this board helped, you can <a href="${esc(coffeeHref())}"${donateUrl ? ' target="_blank" rel="noopener"' : ""}>buy us a coffee</a> to help pay for the servers as we add Denmark, Norway and Finland.</p>
+<p><a href="${esc(uniPath(job.university))}">See all open positions at ${esc(job.university)}</a></p>
 </div>
 ${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
   return htmlPage(
     `${job.title}, ${job.university}`,
-    `${typeLabel} at ${job.university} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
+    `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
     body,
     "board",
     200,
     `/job/${job.slug}`,
     [
-      jobPostingLd(job, SOURCES.find((s) => s.key === job.source)?.vacanciesUrl || null),
+      jobPostingLd(job, UNI_BY_NAME.get(job.university)?.website || null),
       breadcrumbLd([
         { name: "Open positions", url: `${CANONICAL_BASE}/` },
-        { name: job.university, url: `${CANONICAL_BASE}/?uni=${encodeURIComponent(job.university)}` },
+        { name: job.university, url: `${CANONICAL_BASE}${uniPath(job.university)}` },
         { name: job.title, url: `${CANONICAL_BASE}/job/${job.slug}` },
       ]),
     ],
@@ -968,9 +1082,9 @@ async function universitiesPage(env) {
     .map(([uni, v]) => {
       const total = v.phd + v.postdoc + v.researcher;
       return `<article class="uni-card">
-<h2>${esc(uni)}</h2>
+<h2><a href="${esc(uniPath(uni))}">${esc(uni)}</a></h2>
 <p>${total ? `${total} open: ${v.phd} PhD · ${v.postdoc} postdoc · ${v.researcher} researcher<br>Cities: ${esc([...v.cities].join(", "))}` : "Nothing open today. We check every morning."}</p>
-<p>${total ? `<a class="btn" href="/?uni=${encodeURIComponent(uni)}">See positions here</a>` : ""}
+<p>${total ? `<a class="btn" href="${esc(uniPath(uni))}">See positions here</a>` : ""}
 <a href="${esc(vacanciesByUni.get(uni) || "/universities")}" target="_blank" rel="noopener">Official vacancies ↗</a></p>
 </article>`;
     })
@@ -983,7 +1097,7 @@ async function universitiesPage(env) {
   const uniItems = [...byUni.entries()]
     .filter(([, v]) => v.phd + v.postdoc + v.researcher > 0)
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/?uni=${encodeURIComponent(uni)}` }));
+    .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${uniPath(uni)}` }));
   return htmlPage(
     "Universities",
     "Swedish universities whose official PhD, postdoc and researcher vacancies are aggregated on this board.",
@@ -991,7 +1105,102 @@ async function universitiesPage(env) {
     "universities",
     200,
     "/universities",
-    [{ "@context": "https://schema.org", "@type": "ItemList", name: "Swedish universities on PhD & Postdoc Sweden", itemListElement: uniItems }]
+    [{ "@context": "https://schema.org", "@type": "ItemList", name: `Swedish universities on ${SITE}`, itemListElement: uniItems }]
+  );
+}
+
+function systemSentence(s) {
+  const uni = s.university;
+  if (s.kind === "varbi" || s.kind === "varbi-api") return `${uni} advertises its vacancies in Varbi, and you apply there through the official posting.`;
+  if (s.kind === "reachmee" || ["gu", "chalmers", "mau"].includes(s.key)) return `${uni} advertises its vacancies in ReachMee, and you apply there through the official posting.`;
+  if (s.kind === "jobtech") return `We read ${uni}'s vacancies from Platsbanken, the job board of the Swedish Public Employment Service. Each listing links to the university's own advert, where you apply.`;
+  return `${uni} advertises its vacancies on its own website, and you apply there through the official posting.`;
+}
+
+async function universityPage(env, slug) {
+  const uni = UNI_BY_SLUG.get(slug);
+  if (!uni) return notFoundPage();
+  const [{ rows: jobs }, { results: counts }] = await Promise.all([
+    queryJobs(env, new URLSearchParams({ uni: uni.name })),
+    env.DB.prepare(`SELECT university, type, COUNT(*) AS n FROM jobs WHERE deadline >= ? GROUP BY university, type`)
+      .bind(todayStr())
+      .all(),
+  ]);
+  const byUni = new Map(UNIVERSITIES.map((u) => [u.name, { phd: 0, postdoc: 0, researcher: 0 }]));
+  for (const r of counts) {
+    const entry = byUni.get(r.university);
+    if (entry && Object.hasOwn(entry, r.type)) entry[r.type] += r.n;
+  }
+  const mine = byUni.get(uni.name);
+  const total = mine.phd + mine.postdoc + mine.researcher;
+  const cities = [...new Set(jobs.map((j) => j.city).filter(Boolean))];
+  const today = todayStr();
+  const title = `PhD, postdoc and researcher positions at ${uni.name}`;
+  const intro = total
+    ? `${total === 1 ? "There is 1 open position" : `There are ${total} open positions`} at ${uni.name} on ${today}: ${mine.phd} PhD, ${mine.postdoc} postdoc and ${mine.researcher} researcher${cities.length ? `, in ${joinAnd(cities)}` : ""}. ${systemSentence(uni.source)} We refresh the list every morning and sort it by closing date.`
+    : `${uni.name} has no open PhD, postdoc or researcher positions on this board today. We check every morning, so a new position shows up here within a day of being published. ${systemSentence(uni.source)}`;
+  const others = UNIVERSITIES.filter((u) => u.slug !== uni.slug)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((u) => {
+      const c = byUni.get(u.name);
+      const n = c.phd + c.postdoc + c.researcher;
+      return `<li><a href="/universities/${esc(u.slug)}">${esc(u.name)}</a> (${n ? `${n} open` : "nothing open"})</li>`;
+    })
+    .join("");
+  const body = `
+<p class="crumbs"><a href="/">Open positions</a> / <a href="/universities">Universities</a> / ${esc(uni.name)}</p>
+<h1 class="page-title">${esc(title)}</h1>
+<p style="color:var(--muted);max-width:760px">${esc(intro)}</p>
+<p><a href="${esc(uni.source.vacanciesUrl)}" target="_blank" rel="noopener">Official vacancies at ${esc(uni.name)} ↗</a>${uni.website ? ` · <a href="${esc(uni.website)}" target="_blank" rel="noopener">University website ↗</a>` : ""} · <a href="/about">How to apply</a></p>
+${total ? `<section aria-label="Open positions at ${esc(uni.name)}">
+${jobs.map(jobCard).join("\n")}
+</section>` : ""}
+<div class="job" style="margin-top:18px">
+<h2>Other universities on this board</h2>
+<ul class="uni-links">${others}</ul>
+</div>`;
+  const path = `/universities/${uni.slug}`;
+  return htmlPage(
+    title,
+    total
+      ? `${total} open PhD, postdoc and researcher position${total === 1 ? "" : "s"} at ${uni.name}, sorted by application deadline, with links to the official postings. Updated every morning.`
+      : `PhD, postdoc and researcher vacancies at ${uni.name}, checked every morning against the university's official vacancy page.`,
+    body,
+    "universities",
+    200,
+    path,
+    [
+      {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: title,
+        url: `${CANONICAL_BASE}${path}`,
+        isPartOf: { "@id": `${CANONICAL_BASE}/#website` },
+        about: { "@type": "CollegeOrUniversity", name: uni.name, ...(uni.website ? { url: uni.website } : {}) },
+        mainEntity: {
+          "@type": "ItemList",
+          numberOfItems: total,
+          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/job/${j.slug}` })),
+        },
+      },
+      breadcrumbLd([
+        { name: "Open positions", url: `${CANONICAL_BASE}/` },
+        { name: "Universities", url: `${CANONICAL_BASE}/universities` },
+        { name: uni.name, url: `${CANONICAL_BASE}${path}` },
+      ]),
+    ],
+    "website",
+    { noindex: total === 0 }
+  );
+}
+
+function notFoundPage() {
+  return htmlPage(
+    "Not found",
+    "That page does not exist on this board.",
+    `<h1>Not found</h1><p>The page you asked for is not on this board.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+    "",
+    404
   );
 }
 
@@ -1049,7 +1258,7 @@ ${err === "rate" ? `<div class="notice" role="alert">This address has saved pref
 <div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
 <button type="submit">Save my preferences</button>
 </form>`;
-  return htmlPage("Alerts", "Save your PhD, postdoc and researcher alert preferences for Swedish universities.", body, "alerts", 200, "/alerts");
+  return htmlPage("Alerts", "Save your PhD, postdoc and researcher alert preferences for Swedish universities.", body, "alerts", 200, "/alerts", null, "website", { noindex: true });
 }
 
 async function handleAlertPost(request, env) {
@@ -1108,44 +1317,54 @@ async function handleAlertPost(request, env) {
   return Response.redirect(`${base}/alerts?ok=1`, 303);
 }
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    donateUrl = donateHref(env.DONATE_URL);
-    swishUrl = donateHref(env.SWISH_URL);
+async function route(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  donateUrl = donateHref(env.DONATE_URL);
+  swishUrl = donateHref(env.SWISH_URL);
 
-    if (path === "/health") {
-      const row = await env.DB.prepare(
-        `SELECT COUNT(*) AS n FROM jobs WHERE deadline >= ?`
-      ).bind(todayStr()).first().catch(() => null);
-      return jsonPage({ ok: true, open_positions: row?.n ?? null });
+  // One URL per page: /about/ redirects to /about.
+  if (path.length > 1 && path.endsWith("/")) {
+    return new Response(null, { status: 301, headers: { location: `${path.replace(/\/+$/, "") || "/"}${url.search}`, ...SECURITY_HEADERS } });
+  }
+
+  if (path === "/og.png" && (request.method === "GET" || request.method === "HEAD")) {
+    return new Response(ogImageBytes(), {
+      headers: { "content-type": "image/png", "cache-control": "public, max-age=86400", ...SECURITY_HEADERS },
+    });
+  }
+
+  if (path === "/health") {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM jobs WHERE deadline >= ?`
+    ).bind(todayStr()).first().catch(() => null);
+    return jsonPage({ ok: true, open_positions: row?.n ?? null });
+  }
+
+  if (
+    (path === "/robots.txt" || path === "/sitemap.xml" || path === "/llms.txt" || path === "/llms-full.txt" || path === `/${INDEXNOW_KEY_FILE}`) &&
+    (request.method === "GET" || request.method === "HEAD")
+  ) {
+    if (path === `/${INDEXNOW_KEY_FILE}`) {
+      return new Response(INDEXNOW_KEY, {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+      });
     }
-
-    if (
-      (path === "/robots.txt" || path === "/sitemap.xml" || path === "/llms.txt" || path === "/llms-full.txt" || path === `/${INDEXNOW_KEY_FILE}`) &&
-      (request.method === "GET" || request.method === "HEAD")
-    ) {
-      if (path === `/${INDEXNOW_KEY_FILE}`) {
-        return new Response(INDEXNOW_KEY, {
-          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
-        });
-      }
-      if (path === "/llms.txt" || path === "/llms-full.txt") {
-        const snap = await geoSnapshot(env);
-        return new Response(path === "/llms.txt" ? buildLlmsTxt(snap) : buildLlmsFullTxt(snap), {
-          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
-        });
-      }
-      if (path === "/robots.txt") {
-        // Owner decision 2026-12-08: AI search and training crawlers allowed.
-        // /api/ stays disallowed for all groups (llms.txt links /api/jobs for
-        // citation/data; the llms routes themselves are not under /api/).
-        const aiGroups = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "Claude-SearchBot", "PerplexityBot", "Google-Extended", "CCBot"]
-          .map((ua) => `User-agent: ${ua}\nAllow: /\nDisallow: /api/\n`)
-          .join("\n");
-        return new Response(
-          `# PhD & Postdoc Sweden: crawlers are welcome, including AI search and training crawlers (owner decision 2026-12-08).
+    if (path === "/llms.txt" || path === "/llms-full.txt") {
+      const snap = await geoSnapshot(env);
+      return new Response(path === "/llms.txt" ? buildLlmsTxt(snap) : buildLlmsFullTxt(snap), {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+      });
+    }
+    if (path === "/robots.txt") {
+      // Owner decision 2026-12-08: AI search and training crawlers allowed.
+      // /api/ stays disallowed for all groups (llms.txt links /api/jobs for
+      // citation/data; the llms routes themselves are not under /api/).
+      const aiGroups = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "Claude-SearchBot", "PerplexityBot", "Google-Extended", "CCBot"]
+        .map((ua) => `User-agent: ${ua}\nAllow: /\nDisallow: /api/\n`)
+        .join("\n");
+      return new Response(
+        `# PhD & Postdoc Sweden: crawlers are welcome, including AI search and training crawlers (owner decision 2026-12-08).
 # Machine-readable summary for AI/search agents: ${CANONICAL_BASE}/llms.txt (full text: ${CANONICAL_BASE}/llms-full.txt)
 User-agent: *
 Allow: /
@@ -1154,53 +1373,60 @@ Disallow: /api/
 ${aiGroups}
 Sitemap: ${CANONICAL_BASE}/sitemap.xml
 `,
-          { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS } }
-        );
-      }
-      const { results } = await env.DB.prepare(
-        `SELECT slug, last_seen, first_seen FROM jobs WHERE deadline >= ? ORDER BY deadline ASC`
-      ).bind(todayStr()).all();
-      return new Response(buildSitemapXml(results, todayStr()), {
-        headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
-      });
+        { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS } }
+      );
     }
+    const { results } = await env.DB.prepare(
+      `SELECT slug, university, first_seen FROM jobs WHERE deadline >= ? ORDER BY deadline ASC`
+    ).bind(todayStr()).all();
+    return new Response(buildSitemapXml(results, todayStr()), {
+      headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
+    });
+  }
 
-    if (path === "/api/jobs") {
-      const { rows: jobs, truncated } = await queryJobs(env, url.searchParams);
-      return jsonPage({ count: jobs.length, truncated, jobs });
+  if (path === "/api/jobs") {
+    const { rows: jobs, truncated } = await queryJobs(env, url.searchParams);
+    return jsonPage({ count: jobs.length, truncated, jobs });
+  }
+
+  if (path === "/api/refresh" && request.method === "POST") {
+    if (!env.REFRESH_TOKEN) return jsonPage({ ok: false, error: "refresh token not configured" }, 503);
+    if (request.headers.get("x-refresh-token") !== env.REFRESH_TOKEN) {
+      return jsonPage({ ok: false, error: "unauthorized" }, 401);
     }
+    const result = await ingestAll(env);
+    return jsonPage({ ok: true, ...result });
+  }
 
-    if (path === "/api/refresh" && request.method === "POST") {
-      if (!env.REFRESH_TOKEN) return jsonPage({ ok: false, error: "refresh token not configured" }, 503);
-      if (request.headers.get("x-refresh-token") !== env.REFRESH_TOKEN) {
-        return jsonPage({ ok: false, error: "unauthorized" }, 401);
-      }
-      const result = await ingestAll(env);
-      return jsonPage({ ok: true, ...result });
-    }
+  const isRead = request.method === "GET" || request.method === "HEAD";
+  if (path === "/" && isRead) return boardPage(request, env);
 
-    const isRead = request.method === "GET" || request.method === "HEAD";
-    if (path === "/" && isRead) return boardPage(request, env);
+  const jobMatch = path.match(/^\/job\/([a-z0-9-]+)$/);
+  if (jobMatch && isRead) return jobPage(env, jobMatch[1]);
 
-    const jobMatch = path.match(/^\/job\/([a-z0-9-]+)$/);
-    if (jobMatch && isRead) return jobPage(env, jobMatch[1]);
+  if (path === "/universities" && isRead) return universitiesPage(env);
+  const uniMatch = path.match(/^\/universities\/([a-z0-9-]+)$/);
+  if (uniMatch && isRead) return universityPage(env, uniMatch[1]);
+  if (path === "/about" && isRead) return aboutPage();
+  if (path === "/support" && isRead) return supportPage();
 
-    if (path === "/universities" && isRead) return universitiesPage(env);
-    if (path === "/about" && isRead) return aboutPage();
-    if (path === "/support" && isRead) return supportPage();
+  if (path === "/alerts" && isRead) return alertsPage(url.searchParams);
+  if (path === "/alerts" && request.method === "POST") return handleAlertPost(request, env);
 
-    if (path === "/alerts" && isRead) return alertsPage(url.searchParams);
-    if (path === "/alerts" && request.method === "POST") return handleAlertPost(request, env);
+  if (path === "/api/refresh") return jsonPage({ ok: false, error: "POST only" }, 405);
 
-    if (path === "/api/refresh") return jsonPage({ ok: false, error: "POST only" }, 405);
+  return notFoundPage();
+}
 
-    return htmlPage(
-      "Not found",
-      "That page does not exist on this board.",
-      `<h1>Not found</h1><p>The page you asked for is not on this board.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
-      "",
-      404
-    );
+export default {
+  async fetch(request, env) {
+    const res = await route(request, env);
+    // The Pages front door sets x-forwarded-host. A request without it hit
+    // the workers.dev origin directly, which must stay out of search.
+    if (request.headers.get("x-forwarded-host")) return res;
+    const out = new Response(res.body, res);
+    out.headers.set("x-robots-tag", "noindex");
+    return out;
   },
 
   async scheduled(controller, env, ctx) {

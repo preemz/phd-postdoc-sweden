@@ -120,14 +120,15 @@ test("jobPostingLd builds a valid JobPosting without invented salary", () => {
       reference_no: "UFV-PA 2026/1234",
       apply_url: "https://uu.varbi.com/en/what:job/jobID:985215/",
     },
-    "https://uu.varbi.com/en/"
+    "https://www.uu.se/"
   );
   assert.equal(ld["@type"], "JobPosting");
-  assert.equal(ld.validThrough, "2027-01-18T23:59:59Z");
+  assert.equal(ld.validThrough, "2027-01-18T23:59:59+01:00");
   assert.equal(ld.datePosted, "2026-12-06");
-  assert.equal(ld.employmentType, "FULL_TIME");
+  assert.equal(ld.employmentType, "TEMPORARY");
+  assert.equal(ld.directApply, false);
   assert.equal(ld.hiringOrganization.name, "Uppsala University");
-  assert.equal(ld.hiringOrganization.sameAs, "https://uu.varbi.com/en/");
+  assert.equal(ld.hiringOrganization.sameAs, "https://www.uu.se/");
   assert.equal(ld.jobLocation.address.addressCountry, "SE");
   assert.equal(ld.identifier.value, "UFV-PA 2026/1234");
   assert.ok(!("baseSalary" in ld));
@@ -137,8 +138,10 @@ test("buildSitemapXml lists static pages and job URLs on the canonical host", ()
   const xml = buildSitemapXml([{ slug: "varbi-uu-985215", last_seen: "2026-12-06", first_seen: "2026-12-01" }], "2026-12-06");
   assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(xml.includes("<loc>https://studysweden.pages.dev/</loc>"));
-  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/job/varbi-uu-985215</loc><lastmod>2026-12-06</lastmod>"));
-  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/about</loc>"));
+  // first_seen, not last_seen: last_seen moves every morning.
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/job/varbi-uu-985215</loc><lastmod>2026-12-01</lastmod>"));
+  assert.ok(xml.includes("<url><loc>https://studysweden.pages.dev/about</loc></url>"));
+  assert.ok(!xml.includes("/alerts"));
 });
 
 test("faqLd mirrors the visible FAQ questions", () => {
@@ -434,4 +437,26 @@ test("classifyType: audit fixes — research specialists kept, doctoral admin ro
   assert.equal(classifyType("Doktorandombud till Sveriges lantbruksuniversitet (SLU)"), null);
   assert.equal(classifyType("Doktorand i vårdvetenskap med inriktning mot sjuksköterskans roll"), "phd");
   assert.equal(classifyType("Forskningssköterska inom diabetesforskning"), null);
+});
+
+test("JobPosting: summer deadlines use +02:00 and researcher roles carry no employment type", () => {
+  const ld = jobPostingLd({ title: "Researcher in hydrology", type: "researcher", university: "Uppsala University", department: "", city: "Uppsala", deadline: "2027-06-15", first_seen: "2027-05-01", apply_url: "https://uu.varbi.com/en/what:job/jobID:2/" }, null);
+  assert.equal(ld.validThrough, "2027-06-15T23:59:59+02:00");
+  assert.ok(!("employmentType" in ld));
+  assert.ok(!("sameAs" in ld.hiringOrganization));
+});
+
+test("sitemap lists a university page per university with open jobs, dated by its newest job", () => {
+  const xml = buildSitemapXml(
+    [
+      { slug: "a", university: "Uppsala University", first_seen: "2026-12-01" },
+      { slug: "b", university: "Uppsala University", first_seen: "2026-12-10" },
+      { slug: "c", university: "Lund University", first_seen: "2026-12-05" },
+      { slug: "d", university: "Not On The Board", first_seen: "2026-12-05" },
+    ],
+    "2026-12-20"
+  );
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/universities/uppsala-university</loc><lastmod>2026-12-10</lastmod>"));
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/universities/lund-university</loc><lastmod>2026-12-05</lastmod>"));
+  assert.ok(!xml.includes("not-on-the-board"));
 });

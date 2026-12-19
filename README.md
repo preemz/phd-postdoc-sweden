@@ -48,9 +48,11 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 
 ## SEO / AEO
 
-- Canonical URLs on `studysweden.pages.dev`, OpenGraph/Twitter tags, indexable robots meta (noindex on 404s).
-- JSON-LD: `WebSite` (with SearchAction) + `ItemList` on the board, `JobPosting` + `BreadcrumbList` on every job page, `FAQPage` on `/about` backed by a visible FAQ.
-- Dynamic `/sitemap.xml` (every open job + static pages), `/robots.txt`, `/llms.txt` and `/llms-full.txt` for AI answer engines, and an IndexNow key endpoint with `scripts/indexnow.mjs` to submit URLs to Bing/Yandex/Naver/Seznam.
+- Canonical URLs on `studysweden.pages.dev`. OpenGraph and Twitter tags with a 1200×630 share image (`/og.png`, built by `scripts/og-image.mjs` into `src/og-image.js`). Titles over 70 characters drop the site name.
+- A page per university (`/universities/<slug>`) with its own title, intro and job list, so searches like "PhD positions Uppsala University" have a page to land on. A university with nothing open is noindex until it has.
+- noindex on 404s, on `/alerts`, and on every response served straight from the `workers.dev` origin (the Pages proxy sets `x-forwarded-host`; requests without it get `X-Robots-Tag: noindex`). `/about/` style URLs 301 to `/about`.
+- JSON-LD: `WebSite` + `Organization` + `ItemList` on the board; `JobPosting` + `BreadcrumbList` on every job page (`directApply: false`, deadline at 23:59 Stockholm time, `TEMPORARY` for PhD and postdoc roles, the university's own site as `sameAs`); `CollectionPage` about a `CollegeOrUniversity` on each university page; `FAQPage` on `/about` backed by a visible FAQ.
+- Dynamic `/sitemap.xml` (static pages, university pages and every open job; a job's `lastmod` is the day it was first seen, not the daily refresh), `/robots.txt`, `/llms.txt` and `/llms-full.txt` for AI answer engines, and an IndexNow key endpoint with `scripts/indexnow.mjs` to submit URLs to Bing/Yandex/Naver/Seznam.
 
 ## Routes
 
@@ -59,13 +61,14 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/` | Board: filters, sorted by deadline |
 | `/job/<slug>` | Listing detail + similar roles |
 | `/universities` | Coverage per university |
+| `/universities/<slug>` | Every open position at one university |
 | `/about` | How Swedish PhD/postdoc hiring works + FAQ |
 | `/alerts` | Save alert preferences (GET form, POST submit) |
 | `/support` | Nordic expansion, Ko-fi and Stripe (Swish) donation links |
 | `/api/jobs` | JSON list, same filters as the board (`?type=phd\|postdoc\|researcher&field=Chemistry&q=…`) |
 | `/api/refresh` | `POST` with `x-refresh-token` runs ingest on demand (401 without, 503 if secret unset) |
 | `/health` | `{ok, open_positions}` |
-| `/sitemap.xml`, `/robots.txt`, `/llms.txt`, `/llms-full.txt` | SEO/AEO endpoints |
+| `/sitemap.xml`, `/robots.txt`, `/llms.txt`, `/llms-full.txt`, `/og.png` | SEO/AEO endpoints and the share image |
 
 ## Develop
 

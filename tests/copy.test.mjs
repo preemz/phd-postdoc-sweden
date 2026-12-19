@@ -51,6 +51,8 @@ const PAGES = [
   "/?type=nothing",
   `/job/${JOB.slug}`,
   "/universities",
+  "/universities/uppsala-university",
+  "/universities/lund-university",
   "/about",
   "/alerts",
   "/alerts?ok=1",
@@ -71,7 +73,8 @@ function visibleText(body) {
 
 async function render(path, env) {
   const res = await worker.fetch(new Request(`https://studysweden.pages.dev${path}`), env);
-  return { status: res.status, text: visibleText(await res.text()) };
+  const raw = await res.text();
+  return { status: res.status, text: visibleText(raw), raw };
 }
 
 for (const vars of [
@@ -102,4 +105,53 @@ test("support page shows both payment buttons when both links are set", async ()
   assert.match(text, /href="https:\/\/ko-fi\.com\/example"/);
   assert.match(text, /href="https:\/\/buy\.stripe\.com\/example"/);
   assert.match(text, /Swish works with a Swedish bank account/);
+});
+
+test("university pages: open page is indexable, empty page is noindex, unknown slug is 404", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" };
+  const open = await render("/universities/uppsala-university", env);
+  assert.equal(open.status, 200);
+  assert.match(open.text, /<h1 class="page-title">PhD, postdoc and researcher positions at Uppsala University<\/h1>/);
+  assert.match(open.text, /There is 1 open position at Uppsala University/);
+  assert.match(open.text, /<link rel="canonical" href="https:\/\/studysweden\.pages\.dev\/universities\/uppsala-university">/);
+  assert.match(open.text, /content="index, follow/);
+  assert.match(open.text, /advertises its vacancies in Varbi/);
+  assert.match(open.raw, /"@type":"CollegeOrUniversity","name":"Uppsala University","url":"https:\/\/www\.uu\.se\/"/);
+  // The fake DB only knows Uppsala, so Lund has nothing open.
+  const empty = await render("/universities/lund-university", env);
+  assert.equal(empty.status, 200);
+  assert.match(empty.text, /content="noindex, follow"/);
+  assert.match(empty.text, /has no open PhD, postdoc or researcher positions/);
+  assert.equal((await render("/universities/nowhere", env)).status, 404);
+});
+
+test("job pages link to their university page and mark fixed-term roles", async () => {
+  const { text, raw } = await render(`/job/${JOB.slug}`, { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
+  assert.match(text, /<a href="\/universities\/uppsala-university">Uppsala University<\/a>/);
+  assert.match(text, /<th scope="row">Employment<\/th><td>Fixed-term<\/td>/);
+  assert.match(raw, /"item":"https:\/\/studysweden\.pages\.dev\/universities\/uppsala-university"/);
+  assert.match(raw, /"directApply":false/);
+});
+
+test("trailing slash redirects, share image is served, workers.dev hits are noindex", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" };
+  const slash = await worker.fetch(new Request("https://studysweden.pages.dev/about/?x=1"), env);
+  assert.equal(slash.status, 301);
+  assert.equal(slash.headers.get("location"), "/about?x=1");
+  const img = await worker.fetch(new Request("https://studysweden.pages.dev/og.png"), env);
+  assert.equal(img.headers.get("content-type"), "image/png");
+  const bytes = new Uint8Array(await img.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  const direct = await worker.fetch(new Request("https://phd-postdoc-sweden.example.workers.dev/"), env);
+  assert.equal(direct.headers.get("x-robots-tag"), "noindex");
+  const proxied = await worker.fetch(new Request("https://phd-postdoc-sweden.example.workers.dev/", { headers: { "x-forwarded-host": "studysweden.pages.dev" } }), env);
+  assert.equal(proxied.headers.get("x-robots-tag"), null);
+  const home = await proxied.text();
+  assert.match(home, /<meta property="og:image" content="https:\/\/studysweden\.pages\.dev\/og\.png">/);
+  assert.match(home, /<meta name="twitter:card" content="summary_large_image">/);
+});
+
+test("/alerts is noindex", async () => {
+  const { text } = await render("/alerts", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
+  assert.match(text, /content="noindex, follow"/);
 });
