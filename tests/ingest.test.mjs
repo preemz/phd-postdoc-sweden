@@ -146,7 +146,7 @@ test("faqLd mirrors the visible FAQ questions", () => {
   assert.equal(ld["@type"], "FAQPage");
   assert.equal(ld.mainEntity.length, 6);
   assert.match(ld.mainEntity[0].name, /How do I apply for a PhD/);
-  assert.match(ld.mainEntity[1].acceptedAnswer.text, /salaried employment/);
+  assert.match(ld.mainEntity[1].acceptedAnswer.text, /salaried job/);
 });
 
 test("slugify normalises Swedish letters", () => {

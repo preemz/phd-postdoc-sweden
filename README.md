@@ -1,6 +1,6 @@
 # PhD & Postdoc Sweden
 
-A public board of every open **PhD (doctoral)**, **postdoc** and **researcher** vacancy at Swedish universities, in one list sorted by closing date. Every listing links straight to the university's official posting — the board never collects applications and never charges a fee.
+A public board of open PhD (doctoral), postdoc and researcher vacancies at Swedish universities, in one list sorted by closing date. Every listing links to the university's official posting. The board never collects applications and never charges a fee.
 
 **Live: https://studysweden.pages.dev**
 
@@ -9,9 +9,9 @@ A public board of every open **PhD (doctoral)**, **postdoc** and **researcher** 
 - Aggregates official Swedish university vacancy pages daily and keeps only PhD/doctoral, postdoc and researcher roles.
 - Search and filter by position type (PhD / postdoc / researcher), field, university and city; lists are sorted by deadline with urgency badges ("Closes today", "3 days left").
 - Each listing has a detail page with deadline, department, city, reference number where the university publishes one, and a link to the official application page.
-- Visitors can star positions into a shortlist stored on their own device — no accounts, no tracking. Optional storage only after cookie consent.
+- Visitors can star positions into a shortlist stored on their own device. There are no accounts and no tracking, and the shortlist is only stored after cookie consent.
 - `/alerts` saves email-alert preferences (email sending is not wired up yet; the page says so).
-- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" donation page; the board and job pages carry a short version of the same ask.
+- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" page (Ko-fi) and a Stripe payment page that takes Swish and cards. The board and job pages carry a short version of the same ask.
 
 ## Stack
 
@@ -42,7 +42,7 @@ Kept roles:
 
 Professors, lecturers, adjunkter, amanuenser, research engineers / forskningsingenjörer, coordinators, administrators and other support roles are dropped at ingest. Rows past their deadline are deleted on every run and never shown.
 
-Ingest is per-source isolated: one failing source neither aborts the refresh nor prunes its existing rows. A source counts as OK when its list parses to at least one valid listing (title + deadline) of any role — so a small university with nothing relevant open today is a real "zero" and its withdrawn rows are pruned — while a page with no parseable listings at all is treated as "markup changed" and skipped rather than wiping that university. Pruning (expired rows everywhere + withdrawn rows of OK sources) is a single D1 query per run. Deadlines come only from the deadline cell/label, never a row-wide first-date fallback. "Today" is the Europe/Stockholm calendar date. HTML entities (`J&ouml;nk&ouml;ping`, `&#229;`) are decoded once at ingest.
+Ingest is per-source isolated: one failing source neither aborts the refresh nor prunes its existing rows. A source counts as OK when its list parses to at least one valid listing (title + deadline) of any role. A small university with nothing relevant open today is therefore a real "zero" and its withdrawn rows are pruned, while a page with no parseable listings at all is treated as "markup changed" and skipped rather than wiping that university. Pruning (expired rows everywhere + withdrawn rows of OK sources) is a single D1 query per run. Deadlines come only from the deadline cell/label, never a row-wide first-date fallback. "Today" is the Europe/Stockholm calendar date. HTML entities (`J&ouml;nk&ouml;ping`, `&#229;`) are decoded once at ingest.
 
 **Plan limits.** Each daily run makes one fetch per source plus one D1 upsert per source with open rows and one prune (32 sources → ≤ 33 queries). The Workers Free plan allows 50 fetch subrequests and 50 D1 queries per invocation, so it tops out around 45 sources, and its 10 ms CPU budget is tight: parsing all 32 lists (~3.6 MB) measured ~12 ms CPU locally. If the cron logs CPU-limit errors, move to the Workers Paid plan (or shard sources across several crons). The Nordic expansion needs the Paid plan. The board renders up to 1,000 rows per page (Sweden is ~580 with researcher roles); the Nordic expansion will need pagination.
 
@@ -61,7 +61,7 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/universities` | Coverage per university |
 | `/about` | How Swedish PhD/postdoc hiring works + FAQ |
 | `/alerts` | Save alert preferences (GET form, POST submit) |
-| `/support` | Nordic expansion + "buy us a coffee" donation link |
+| `/support` | Nordic expansion, Ko-fi and Stripe (Swish) donation links |
 | `/api/jobs` | JSON list, same filters as the board (`?type=phd\|postdoc\|researcher&field=Chemistry&q=…`) |
 | `/api/refresh` | `POST` with `x-refresh-token` runs ingest on demand (401 without, 503 if secret unset) |
 | `/health` | `{ok, open_positions}` |
@@ -71,16 +71,23 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 
 ```bash
 npm install
-npm test                  # parser / classifier / SEO unit tests (node:test, no deps)
+npm test                  # parser, classifier, SEO and copy-lint tests (node:test, no deps)
 
 ./node_modules/.bin/wrangler d1 migrations apply phd-postdoc-sweden --local
 npm run ingest:local      # fetch official lists -> local D1
 ./node_modules/.bin/wrangler dev        # http://localhost:8787
 ```
 
+Site copy follows the humanizer skill in `.claude/skills/humanizer/` (MIT, by Siqi Chen, taken from the Hermes Agent bundled skills). Claude Code loads it when you edit page text. `tests/copy.test.mjs` renders every page and fails on em dashes, flag emoji and stock AI words.
+
 ## Donations ("buy us a coffee")
 
-Set `DONATE_URL` in `wrangler.jsonc` → `vars` to your donation page and redeploy. Recommended: a free **Ko-fi** page (`https://ko-fi.com/<name>`) — 0% platform fee on one-off donations (only the PayPal/Stripe processing fee), donors need no account, and the "coffee" framing is built in. Alternatives: a **Stripe Payment Link** with Swish enabled (cheapest for Swedish donors, needs a Stripe account) or **Buy Me a Coffee** (5% fee). The value must be an `https://` URL; when it is empty the site shows no donate button and `/support` says the link is coming. It is a plain outbound link — no third-party widget script, so the CSP stays unchanged. Note: `vars` in `wrangler.jsonc` overwrite dashboard-set variables on each `wrangler deploy`, so set it in the file.
+Two variables in `wrangler.jsonc` → `vars` control the links. Redeploy after changing either.
+
+- `DONATE_URL` is the main "Buy us a coffee" button, shown on `/support`, the board and job pages. It points at a free Ko-fi page (`https://ko-fi.com/<name>`), which charges no platform fee on one-off donations (only the PayPal or Stripe processing fee), needs no donor account and takes cards and PayPal.
+- `SWISH_URL` is an optional second button on `/support` only: a Stripe Payment Link with Swish enabled, which is the cheapest way for Swedish donors to give.
+
+Both must be `https://` URLs. When `DONATE_URL` is empty the site shows no coffee button and `/support` says the link is coming. Both are plain outbound links with no third-party widget script, so the CSP stays unchanged. `vars` in `wrangler.jsonc` overwrite variables set in the Cloudflare dashboard on each `wrangler deploy`, so set them in the file.
 
 ## Deploy
 
@@ -99,7 +106,7 @@ Verify live after deploy (a green deploy exit code is not verification): `/healt
 ## Notes and limits
 
 - Titles and deadlines are copied from the universities' official list pages at ingest time. A posting can close early or be edited; the official advert always governs.
-- Field is classified from title + department keywords (EN/SV) — a browsing aid, not an official category.
+- Field is classified from title and department keywords (EN/SV). It is a browsing aid, not an official category.
 - Adding a university = one entry in `SOURCES` in `src/ingest.js` (Varbi tenants: `kind: "varbi"`; ReachMee "main" list pages: `kind: "reachmee"` with a `city`; KTH-style and JSON sources already share parsers) plus its EN/SV names in `UNI_ALIASES`; other recruitment systems need a small parser addition.
-- Pages *Functions* silently did not fire under wrangler 4.171 in this layout (static assets served instead) — the Advanced-Mode `public/_worker.js` proxy is the working pattern.
+- Pages *Functions* silently did not fire under wrangler 4.171 in this layout (static assets were served instead). The Advanced-Mode `public/_worker.js` proxy is the pattern that works.
 - Made by [Prima](https://www.linkedin.com/in/primawan). Feedback: work.primawan@gmail.com.

@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Public board aggregating official Swedish university PhD and postdoc listings. Apply on the university's own site.",
   "scripts": {
-    "test": "node --test tests/ingest.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "ingest:remote": "node scripts/ingest.mjs --remote",

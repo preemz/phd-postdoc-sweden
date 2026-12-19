@@ -10,7 +10,10 @@
     // "Buy us a coffee" link: your Ko-fi page (recommended), Buy Me a Coffee
     // page or Stripe Payment Link, e.g. "https://ko-fi.com/yourname".
     // Must be https. Empty = no donate button; /support says it is coming.
-    "DONATE_URL": "https://ko-fi.com/preemz"
+    "DONATE_URL": "https://ko-fi.com/preemz",
+    // Optional second button on /support only: a Stripe Payment Link with
+    // Swish enabled, e.g. "https://buy.stripe.com/...". Empty = not shown.
+    "SWISH_URL": "https://buy.stripe.com/3cI9AV0LffX706r7aQg3600"
   },
   "triggers": {
     "crons": ["0 5 * * *"]
