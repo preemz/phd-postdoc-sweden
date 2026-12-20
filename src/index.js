@@ -459,7 +459,6 @@ footer.site a{color:var(--yellow)}
 .support-float a{color:#0B2F4A;font-weight:700}
 .support-float button{background:none;color:#0B2F4A;border:0;border-radius:6px;padding:2px 8px;font-size:20px;line-height:1;font-weight:700}
 .support-float button:hover{background:rgba(11,47,74,.1)}
-@media (max-width:600px){.support-float .support-reason{display:none}}
 .made-strip a:focus-visible,.support-float a:focus-visible,.support-float button:focus-visible{outline-color:#0B2F4A}
 .cookie-banner{position:fixed;left:0;right:0;bottom:0;background:#FFF3C4;color:#0B2F4A;border-top:3px solid var(--yellow);z-index:50}
 .cookie-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
@@ -648,7 +647,7 @@ ${jsonLdScripts(jsonLd)}
   paint();
 })();
 </script>
-${active === "support" ? "" : `<aside id="support-float" class="support-float" hidden aria-label="${T("Support this project", "Stöd projektet")}"><div class="in"><span>${supportStrip()}</span><button type="button" id="support-float-close" aria-label="${T("Hide this bar", "Dölj raden")}">×</button></div></aside>
+${active === "support" ? "" : `<aside id="support-float" class="support-float" hidden aria-label="${T("Support this project", "Stöd projektet")}"><div class="in"><span>${T("Support this project", "Stöd projektet")} <a href="${L("/support")}">${T("here", "här")}</a></span><button type="button" id="support-float-close" aria-label="${T("Hide this bar", "Dölj raden")}">×</button></div></aside>
 <script>
 (function(){
   // Shown while the header (with the same line in the yellow strip) is out
@@ -1134,17 +1133,16 @@ function donateLabel(url) {
 }
 
 // "Support this project on Ko-fi or Swish." in the yellow strip on every page.
-// Why we ask, in the /support page's own words (see nordicAsk). The sticky
-// bar hides it on phones, where it would cover four lines of the page; the
-// yellow strip at the top always shows it.
+// Why we ask, in the /support page's own words (see nordicAsk).
 function supportReason() {
-  return `<span class="support-reason">${T(
+  return T(
     "Denmark, Norway and Finland are next, so we need more server capacity than the free hosting plan gives us.",
     "Danmark, Norge och Finland står på tur, så vi behöver mer serverkapacitet än den kostnadsfria planen ger."
-  )}</span>`;
+  );
 }
 
-// The support line in the yellow strip and the sticky bar.
+// The support line in the yellow strip. The sticky bar has its own short
+// line that links to /support.
 function supportStrip() {
   const links = [];
   if (donateUrl) links.push(`<a href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(donateLabel(donateUrl))}</a>`);

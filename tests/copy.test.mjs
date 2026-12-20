@@ -209,22 +209,22 @@ test("sitemap lists type pages dated by their newest job", () => {
 
 test("support links sit in the made-by strip, not the nav", async () => {
   const withLinks = await render("/about", { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" });
-  const REASON_EN = /<span class="support-reason">Denmark, Norway and Finland are next, so we need more server capacity than the free hosting plan gives us\.<\/span>/.source;
+  const REASON_EN = /Denmark, Norway and Finland are next, so we need more server capacity than the free hosting plan gives us\./.source;
   assert.match(withLinks.raw, new RegExp(String.raw`<span>Support this project on <a href="https:\/\/ko-fi\.com\/example" target="_blank" rel="noopener">Ko-fi<\/a> or <a href="https:\/\/buy\.stripe\.com\/example" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish<\/a>\. ` + REASON_EN + String.raw`<\/span>`));
   assert.doesNotMatch(withLinks.raw, /<nav class="main"[\s\S]*?href="\/support"[\s\S]*?<\/nav>/);
   const without = await render("/about", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
   assert.match(without.raw, new RegExp(String.raw`<span><a href="\/support">Support this project<\/a>\. ` + REASON_EN + String.raw`<\/span>`));
   // Swedish, in the Swedish support page's words.
   const sv = await render("/sv/about", { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" });
-  assert.match(sv.raw, /Swish<\/a>\. <span class="support-reason">Danmark, Norge och Finland står på tur, så vi behöver mer serverkapacitet än den kostnadsfria planen ger\.<\/span><\/span>/);
-  // The sticky bar drops the reason on phones; the top strip keeps it.
-  assert.match(withLinks.raw, /@media \(max-width:600px\)\{\.support-float \.support-reason\{display:none\}\}/);
+  assert.match(sv.raw, /Swish<\/a>\. Danmark, Norge och Finland står på tur, så vi behöver mer serverkapacitet än den kostnadsfria planen ger\.<\/span>/);
 });
 
 test("donation line has a sticky copy that appears once the header scrolls away", async () => {
   const env = { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" };
   const { raw } = await render("/phd-positions", env);
-  assert.match(raw, /<aside id="support-float" class="support-float" hidden aria-label="Support this project"><div class="in"><span>Support this project on <a href="https:\/\/ko-fi\.com\/example"/);
+  assert.match(raw, /<aside id="support-float" class="support-float" hidden aria-label="Support this project"><div class="in"><span>Support this project <a href="\/support">here<\/a><\/span><button/);
+  const sv = await render("/sv/phd-positions", env);
+  assert.match(sv.raw, /<div class="in"><span>Stöd projektet <a href="\/sv\/support">här<\/a><\/span><button/);
   assert.match(raw, /new IntersectionObserver\(/);
   assert.match(raw, /\.support-float\{position:fixed;/);
   // Not on /support itself, which has the full buttons.
