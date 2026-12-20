@@ -178,6 +178,43 @@ const UNI_SITES = {
   mau: "https://mau.se/",
 };
 
+// Official Swedish names (keys match SOURCES), shown on the /sv pages. The
+// English name stays the stored value: filters, URLs and the API use it.
+const UNI_NAMES_SV = {
+  "varbi-uu": "Uppsala universitet",
+  "varbi-su": "Stockholms universitet",
+  "varbi-umu": "Umeå universitet",
+  "varbi-ki": "Karolinska Institutet",
+  "varbi-lu": "Lunds universitet",
+  "varbi-kau": "Karlstads universitet",
+  "varbi-miun": "Mittuniversitetet",
+  "varbi-hv": "Högskolan Väst",
+  "varbi-hh": "Högskolan i Halmstad",
+  "varbi-hkr": "Högskolan Kristianstad",
+  "varbi-fhs": "Försvarshögskolan",
+  "varbi-mchs": "Marie Cederschiöld högskola",
+  "varbi-shh": "Sophiahemmet Högskola",
+  "varbi-hig": "Högskolan i Gävle",
+  "varbi-ju": "Jönköping University",
+  kth: "KTH Kungliga Tekniska högskolan",
+  gu: "Göteborgs universitet",
+  chalmers: "Chalmers tekniska högskola",
+  ltu: "Luleå tekniska universitet",
+  bth: "Blekinge Tekniska Högskola",
+  slu: "Sveriges lantbruksuniversitet (SLU)",
+  mdu: "Mälardalens universitet",
+  sh: "Södertörns högskola",
+  hb: "Högskolan i Borås",
+  his: "Högskolan i Skövde",
+  gih: "Gymnastik- och idrottshögskolan (GIH)",
+  sse: "Handelshögskolan i Stockholm",
+  lnu: "Linnéuniversitetet",
+  du: "Högskolan Dalarna",
+  liu: "Linköpings universitet",
+  oru: "Örebro universitet",
+  mau: "Malmö universitet",
+};
+
 export function uniSlug(name) {
   return slugify(name).replace(/^the-/, "");
 }
@@ -185,12 +222,22 @@ export function uniSlug(name) {
 // One entry per university on the board, in SOURCES order.
 export const UNIVERSITIES = SOURCES.map((s) => ({
   name: s.university,
+  nameSv: UNI_NAMES_SV[s.key] || s.university,
   slug: uniSlug(s.university),
   source: s,
   website: UNI_SITES[s.key] || null,
 }));
 const UNI_BY_SLUG = new Map(UNIVERSITIES.map((u) => [u.slug, u]));
 const UNI_BY_NAME = new Map(UNIVERSITIES.map((u) => [u.name, u]));
+
+// A stored (English) university name as the current language shows it.
+export function uniName(name) {
+  return (isSv() && UNI_BY_NAME.get(name)?.nameSv) || name;
+}
+// Sort stored names by the name the reader sees (Swedish order puts Å, Ä, Ö last).
+function byUniName(a, b) {
+  return uniName(a).localeCompare(uniName(b), T("en", "sv"));
+}
 
 // Board page for a university; unknown names fall back to the board filter.
 export function uniPath(name) {
@@ -649,13 +696,14 @@ function jsonPage(obj, status = 200) {
 
 export function jobPostingLd(job, orgSite) {
   const typeLabel = typeLong(job.type);
+  const uni = uniName(job.university);
   const ld = {
     "@context": "https://schema.org",
     "@type": "JobPosting",
     title: job.title,
     description: T(
-      `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
-      `${typeLabel} vid ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sverige. Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen: ${job.apply_url}`
+      `${typeLabel} at ${uni}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
+      `${typeLabel} vid ${uni}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sverige. Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen: ${job.apply_url}`
     ),
     datePosted: job.published_on || job.first_seen,
     validThrough: `${job.deadline}T23:59:59${stockholmOffset(job.deadline)}`,
@@ -664,7 +712,7 @@ export function jobPostingLd(job, orgSite) {
     directApply: false,
     hiringOrganization: {
       "@type": "Organization",
-      name: job.university,
+      name: uni,
       ...(orgSite ? { sameAs: orgSite } : {}),
     },
     jobLocation: {
@@ -1012,7 +1060,7 @@ function jobCard(job) {
       <span class="badge">${esc(fieldLabel(job.field))}</span>
     </div>
     <h2><a href="${L(`/job/${esc(job.slug)}`)}">${esc(job.title)}</a></h2>
-    <p class="meta">${esc(job.university)}${job.department ? ` · ${esc(job.department)}` : ""}<br>${esc(job.city)} · ${T("Deadline", "Sista ansökningsdag")} ${esc(job.deadline)}</p>
+    <p class="meta">${esc(uniName(job.university))}${job.department ? ` · ${esc(job.department)}` : ""}<br>${esc(job.city)} · ${T("Deadline", "Sista ansökningsdag")} ${esc(job.deadline)}</p>
     <div class="actions">
       <a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">${T("Apply on official site", "Ansök på den officiella sidan")} ↗</a>
       <button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">${T("☆ Save", "☆ Spara")}</button>
@@ -1051,9 +1099,9 @@ function fieldOptions(counts, current) {
   return `${groups}<optgroup label="${T("Other fields", "Övriga ämnesområden")}">${rest.map((f) => opt(f, fieldLabel(f), counts.get(f) || 0)).join("")}</optgroup>`;
 }
 
-function options(values, current) {
+function options(values, current, label = (v) => v) {
   return values
-    .map((v) => `<option value="${esc(v)}"${v === current ? " selected" : ""}>${esc(v)}</option>`)
+    .map((v) => `<option value="${esc(v)}"${v === current ? " selected" : ""}>${esc(label(v))}</option>`)
     .join("");
 }
 
@@ -1231,7 +1279,7 @@ ${T(
 </div>
 <div>
 <label for="uni">${T("University", "Lärosäte")}</label>
-<select id="uni" name="uni"><option value="">${T("All universities", "Alla lärosäten")}</option>${options(unis, params.get("uni") || "")}</select>
+<select id="uni" name="uni"><option value="">${T("All universities", "Alla lärosäten")}</option>${options([...unis].sort(byUniName), params.get("uni") || "", uniName)}</select>
 </div>
 <div>
 <label for="city">${T("City", "Ort")}</label>
@@ -1347,7 +1395,7 @@ async function jobPage(env, slug) {
   const uniHref = L(uniPath(job.university));
   const tp = TYPE_PAGES[job.type] ? typePageText(job.type) : null;
   const rows = [
-    [T("University", "Lärosäte"), `<a href="${esc(uniHref)}">${esc(job.university)}</a>`],
+    [T("University", "Lärosäte"), `<a href="${esc(uniHref)}">${esc(uniName(job.university))}</a>`],
     [T("Department", "Institution"), job.department || T("Not stated", "Ej angivet")],
     [T("City", "Ort"), job.city || T("Not stated", "Ej angivet")],
     [T("Field", "Ämnesområde"), fieldLabel(job.field)],
@@ -1366,7 +1414,7 @@ async function jobPage(env, slug) {
     .join("");
 
   const body = `
-<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${esc(uniHref)}">${esc(job.university)}</a> / ${esc(job.city)}</p>
+<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${esc(uniHref)}">${esc(uniName(job.university))}</a> / ${esc(job.city)}</p>
 <div class="detail">
 <div class="job-top">${typeBadge(job.type)}${deadlineBadge(job.deadline)}<span class="badge">${esc(fieldLabel(job.field))}</span></div>
 <h1>${esc(job.title)}</h1>
@@ -1385,14 +1433,14 @@ ${expired ? "" : `<div class="notice">${T(
     "to help pay for the servers as we add Denmark, Norway and Finland.",
     "och hjälpa till att betala servrarna när vi lägger till Danmark, Norge och Finland."
   )}</p>
-<p><a href="${esc(uniHref)}">${T("See all open positions at", "Se alla lediga tjänster vid")} ${esc(job.university)}</a>${tp ? ` · <a href="${tp.path}">${T(`All open ${tp.noun[1]} in Sweden`, `Alla lediga ${tp.noun[1]} i Sverige`)}</a>` : ""}</p>
+<p><a href="${esc(uniHref)}">${T("See all open positions at", "Se alla lediga tjänster vid")} ${esc(uniName(job.university))}</a>${tp ? ` · <a href="${tp.path}">${T(`All open ${tp.noun[1]} in Sweden`, `Alla lediga ${tp.noun[1]} i Sverige`)}</a>` : ""}</p>
 </div>
 ${similar.length ? `<section><h2>${T("Similar open positions", "Liknande lediga tjänster")}</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
   return htmlPage(
-    `${job.title}, ${job.university}`,
+    `${job.title}, ${uniName(job.university)}`,
     T(
-      `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
-      `${typeLabel} vid ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen.`
+      `${typeLabel} at ${uniName(job.university)}${job.department ? `, ${job.department}` : ""} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
+      `${typeLabel} vid ${uniName(job.university)}${job.department ? `, ${job.department}` : ""} (${job.city}). Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen.`
     ),
     body,
     "board",
@@ -1402,7 +1450,7 @@ ${similar.length ? `<section><h2>${T("Similar open positions", "Liknande lediga 
       jobPostingLd(job, UNI_BY_NAME.get(job.university)?.website || null),
       breadcrumbLd([
         { name: T("Open positions", "Lediga tjänster"), url: `${CANONICAL_BASE}${L("/")}` },
-        { name: job.university, url: `${CANONICAL_BASE}${uniHref}` },
+        { name: uniName(job.university), url: `${CANONICAL_BASE}${uniHref}` },
         { name: job.title, url: `${CANONICAL_BASE}${L(`/job/${job.slug}`)}` },
       ]),
     ],
@@ -1426,13 +1474,13 @@ async function universitiesPage(env) {
   }
   const vacanciesByUni = new Map(SOURCES.map((s) => [s.university, s.vacanciesUrl]));
   const cards = [...byUni.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort((a, b) => byUniName(a[0], b[0]))
     .map(([uni, v]) => {
       const total = v.phd + v.postdoc + v.researcher;
       const href = L(uniPath(uni));
       const cities = esc([...v.cities].join(", "));
       return `<article class="uni-card">
-<h2><a href="${esc(href)}">${esc(uni)}</a></h2>
+<h2><a href="${esc(href)}">${esc(uniName(uni))}</a></h2>
 <p>${total
         ? T(
             `${total} open: ${v.phd} PhD · ${v.postdoc} postdoc · ${v.researcher} researcher<br>Cities: ${cities}`,
@@ -1454,7 +1502,7 @@ async function universitiesPage(env) {
 <div class="uni-grid">${cards || `<p>${T("No open positions right now. The board refreshes every morning, so check back tomorrow.", "Inga lediga tjänster just nu. Listan uppdateras varje morgon, så titta in igen i morgon.")}</p>`}</div>`;
   const uniItems = [...byUni.entries()]
     .filter(([, v]) => v.phd + v.postdoc + v.researcher > 0)
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort((a, b) => byUniName(a[0], b[0]))
     .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${L(uniPath(uni))}` }));
   return htmlPage(
     T("Universities", "Lärosäten"),
@@ -1478,7 +1526,7 @@ async function typePage(env, type) {
       .bind(todayStr(), type)
       .all(),
   ]);
-  const perUni = counts.filter((r) => r.n > 0).sort((a, b) => a.university.localeCompare(b.university));
+  const perUni = counts.filter((r) => r.n > 0).sort((a, b) => byUniName(a.university, b.university));
   const total = perUni.reduce((sum, r) => sum + r.n, 0);
   const today = todayStr();
   const status = total
@@ -1495,7 +1543,7 @@ async function typePage(env, type) {
     .map((key) => typePageText(key))
     .map((o) => `<a href="${o.path}">${o.nav}</a>`);
   const uniList = perUni
-    .map((r) => `<li><a href="${esc(L(uniPath(r.university)))}">${esc(r.university)}</a> (${r.n})</li>`)
+    .map((r) => `<li><a href="${esc(L(uniPath(r.university)))}">${esc(uniName(r.university))}</a> (${r.n})</li>`)
     .join("");
   const body = `
 <p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / ${esc(t.nav)}</p>
@@ -1550,7 +1598,7 @@ ${jobs.map(jobCard).join("\n")}
 }
 
 function systemSentence(s) {
-  const uni = s.university;
+  const uni = uniName(s.university);
   if (s.kind === "varbi" || s.kind === "varbi-api")
     return T(`${uni} advertises its vacancies in Varbi, and you apply there through the official posting.`, `${uni} annonserar sina lediga tjänster i Varbi, och du ansöker där via den officiella annonsen.`);
   if (s.kind === "reachmee" || ["gu", "chalmers", "mau"].includes(s.key))
@@ -1584,31 +1632,33 @@ async function universityPage(env, slug) {
     ...new Set(jobs.flatMap((j) => (j.city || "").split(/\s*(?:,|\/|\boch\b|\band\b)\s*/)).map((c) => c.trim()).filter(Boolean)),
   ];
   const today = todayStr();
-  const title = T(`PhD, postdoc and researcher positions at ${uni.name}`, `Doktorand-, postdoktor- och forskartjänster vid ${uni.name}`);
+  const uniLabel = uniName(uni.name);
+  const otherName = isSv() ? uni.name : uni.nameSv;
+  const title = T(`PhD, postdoc and researcher positions at ${uniLabel}`, `Doktorand-, postdoktor- och forskartjänster vid ${uniLabel}`);
   const where = cities.length ? T(`, in ${joinAnd(cities)}`, `, i ${joinAnd(cities)}`) : "";
   const intro = total
     ? T(
-        `${total === 1 ? "There is 1 open position" : `There are ${total} open positions`} at ${uni.name} on ${today}: ${mine.phd} PhD, ${mine.postdoc} postdoc and ${mine.researcher} researcher${where}. ${systemSentence(uni.source)} We refresh the list every morning and sort it by closing date.`,
-        `${total === 1 ? "Det finns 1 ledig tjänst" : `Det finns ${total} lediga tjänster`} vid ${uni.name} den ${today}: ${mine.phd} doktorand, ${mine.postdoc} postdoktor och ${mine.researcher} forskare${where}. ${systemSentence(uni.source)} Vi uppdaterar listan varje morgon och sorterar den efter sista ansökningsdag.`
+        `${total === 1 ? "There is 1 open position" : `There are ${total} open positions`} at ${uniLabel} on ${today}: ${mine.phd} PhD, ${mine.postdoc} postdoc and ${mine.researcher} researcher${where}. ${systemSentence(uni.source)} We refresh the list every morning and sort it by closing date.`,
+        `${total === 1 ? "Det finns 1 ledig tjänst" : `Det finns ${total} lediga tjänster`} vid ${uniLabel} den ${today}: ${mine.phd} doktorand, ${mine.postdoc} postdoktor och ${mine.researcher} forskare${where}. ${systemSentence(uni.source)} Vi uppdaterar listan varje morgon och sorterar den efter sista ansökningsdag.`
       )
     : T(
-        `${uni.name} has no open PhD, postdoc or researcher positions on this board today. We check every morning, so a new position shows up here within a day of being published. ${systemSentence(uni.source)}`,
-        `${uni.name} har inga lediga doktorand-, postdoktor- eller forskartjänster på listan i dag. Vi kollar varje morgon, så en ny tjänst dyker upp här inom ett dygn efter att den publicerats. ${systemSentence(uni.source)}`
+        `${uniLabel} has no open PhD, postdoc or researcher positions on this board today. We check every morning, so a new position shows up here within a day of being published. ${systemSentence(uni.source)}`,
+        `${uniLabel} har inga lediga doktorand-, postdoktor- eller forskartjänster på listan i dag. Vi kollar varje morgon, så en ny tjänst dyker upp här inom ett dygn efter att den publicerats. ${systemSentence(uni.source)}`
       );
   const others = UNIVERSITIES.filter((u) => u.slug !== uni.slug)
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => byUniName(a.name, b.name))
     .map((u) => {
       const c = byUni.get(u.name);
       const n = c.phd + c.postdoc + c.researcher;
-      return `<li><a href="${L(`/universities/${esc(u.slug)}`)}">${esc(u.name)}</a> (${n ? T(`${n} open`, `${n} ${n === 1 ? "ledig" : "lediga"}`) : T("nothing open", "inget ledigt")})</li>`;
+      return `<li><a href="${L(`/universities/${esc(u.slug)}`)}">${esc(uniName(u.name))}</a> (${n ? T(`${n} open`, `${n} ${n === 1 ? "ledig" : "lediga"}`) : T("nothing open", "inget ledigt")})</li>`;
     })
     .join("");
   const body = `
-<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${L("/universities")}">${T("Universities", "Lärosäten")}</a> / ${esc(uni.name)}</p>
+<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${L("/universities")}">${T("Universities", "Lärosäten")}</a> / ${esc(uniLabel)}</p>
 <h1 class="page-title">${esc(title)}</h1>
 <p style="color:var(--muted);max-width:760px">${esc(intro)}</p>
-<p><a href="${esc(uni.source.vacanciesUrl)}" target="_blank" rel="noopener">${T("Official vacancies at", "Lediga jobb vid")} ${esc(uni.name)} ↗</a>${uni.website ? ` · <a href="${esc(uni.website)}" target="_blank" rel="noopener">${T("University website", "Lärosätets webbplats")} ↗</a>` : ""} · <a href="${L("/about")}">${T("How to apply", "Så söker du")}</a></p>
-${total ? `<section aria-label="${T("Open positions at", "Lediga tjänster vid")} ${esc(uni.name)}">
+<p><a href="${esc(uni.source.vacanciesUrl)}" target="_blank" rel="noopener">${T("Official vacancies at", "Lediga jobb vid")} ${esc(uniLabel)} ↗</a>${uni.website ? ` · <a href="${esc(uni.website)}" target="_blank" rel="noopener">${T("University website", "Lärosätets webbplats")} ↗</a>` : ""} · <a href="${L("/about")}">${T("How to apply", "Så söker du")}</a></p>
+${total ? `<section aria-label="${T("Open positions at", "Lediga tjänster vid")} ${esc(uniLabel)}">
 ${jobs.map(jobCard).join("\n")}
 </section>` : ""}
 <div class="job" style="margin-top:18px">
@@ -1620,12 +1670,12 @@ ${jobs.map(jobCard).join("\n")}
     title,
     total
       ? T(
-          `${total} open PhD, postdoc and researcher position${total === 1 ? "" : "s"} at ${uni.name}, sorted by application deadline, with links to the official postings. Updated every morning.`,
-          `${total} ${total === 1 ? "ledig tjänst" : "lediga tjänster"} som doktorand, postdoktor eller forskare vid ${uni.name}, sorterade efter sista ansökningsdag, med länkar till de officiella annonserna. Uppdateras varje morgon.`
+          `${total} open PhD, postdoc and researcher position${total === 1 ? "" : "s"} at ${uniLabel}, sorted by application deadline, with links to the official postings. Updated every morning.`,
+          `${total} ${total === 1 ? "ledig tjänst" : "lediga tjänster"} som doktorand, postdoktor eller forskare vid ${uniLabel}, sorterade efter sista ansökningsdag, med länkar till de officiella annonserna. Uppdateras varje morgon.`
         )
       : T(
-          `PhD, postdoc and researcher vacancies at ${uni.name}, checked every morning against the university's official vacancy page.`,
-          `Doktorand-, postdoktor- och forskartjänster vid ${uni.name}, kontrollerade varje morgon mot lärosätets officiella sida med lediga jobb.`
+          `PhD, postdoc and researcher vacancies at ${uniLabel}, checked every morning against the university's official vacancy page.`,
+          `Doktorand-, postdoktor- och forskartjänster vid ${uniLabel}, kontrollerade varje morgon mot lärosätets officiella sida med lediga jobb.`
         ),
     body,
     "universities",
@@ -1639,7 +1689,12 @@ ${jobs.map(jobCard).join("\n")}
         url: `${CANONICAL_BASE}${L(path)}`,
         inLanguage: T("en", "sv"),
         isPartOf: { "@id": `${CANONICAL_BASE}/#website` },
-        about: { "@type": "CollegeOrUniversity", name: uni.name, ...(uni.website ? { url: uni.website } : {}) },
+        about: {
+          "@type": "CollegeOrUniversity",
+          name: uniLabel,
+          ...(otherName !== uniLabel ? { alternateName: otherName } : {}),
+          ...(uni.website ? { url: uni.website } : {}),
+        },
         mainEntity: {
           "@type": "ItemList",
           numberOfItems: total,
@@ -1649,7 +1704,7 @@ ${jobs.map(jobCard).join("\n")}
       breadcrumbLd([
         { name: T("Open positions", "Lediga tjänster"), url: `${CANONICAL_BASE}${L("/")}` },
         { name: T("Universities", "Lärosäten"), url: `${CANONICAL_BASE}${L("/universities")}` },
-        { name: uni.name, url: `${CANONICAL_BASE}${L(path)}` },
+        { name: uniLabel, url: `${CANONICAL_BASE}${L(path)}` },
       ]),
     ],
     "website",
@@ -1704,7 +1759,7 @@ ${guide}
 <div class="job">
 <h2>${T("Sources refreshed daily", "Källor som uppdateras varje dag")}</h2>
 <ul>
-${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="noopener">${T(`${esc(s.university)} vacancies`, `Lediga jobb vid ${esc(s.university)}`)} ↗</a></li>`).join("")}
+${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="noopener">${T(`${esc(s.university)} vacancies`, `Lediga jobb vid ${esc(uniName(s.university))}`)} ↗</a></li>`).join("")}
 </ul>
 </div>
 <div class="job">

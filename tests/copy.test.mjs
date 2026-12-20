@@ -2,7 +2,7 @@
 // tells the humanizer skill (.claude/skills/humanizer) removes from site copy.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { buildSitemapXml } from "../src/index.js";
+import worker, { buildSitemapXml, UNIVERSITIES } from "../src/index.js";
 import { todayStr } from "../src/ingest.js";
 
 const deadline = (() => {
@@ -119,7 +119,7 @@ test("university pages: open page is indexable, empty page is noindex, unknown s
   assert.match(open.text, /<link rel="canonical" href="https:\/\/studysweden\.pages\.dev\/universities\/uppsala-university">/);
   assert.match(open.text, /content="index, follow/);
   assert.match(open.text, /advertises its vacancies in Varbi/);
-  assert.match(open.raw, /"@type":"CollegeOrUniversity","name":"Uppsala University","url":"https:\/\/www\.uu\.se\/"/);
+  assert.match(open.raw, /"@type":"CollegeOrUniversity","name":"Uppsala University","alternateName":"Uppsala universitet","url":"https:\/\/www\.uu\.se\/"/);
   // The fake DB only knows Uppsala, so Lund has nothing open.
   const empty = await render("/universities/lund-university", env);
   assert.equal(empty.status, 200);
@@ -303,7 +303,7 @@ test("Swedish pages: same copy rules, lang=sv, Swedish links and hreflang", asyn
   const job = await render(`/sv/job/${JOB.slug}`, env);
   assert.match(job.raw, /<th scope="row">Sista ansökningsdag<\/th>/);
   assert.match(job.raw, /<th scope="row">Anställning<\/th><td>Tidsbegränsad<\/td>/);
-  assert.match(job.raw, /"description":"Doktorandtjänst vid Uppsala University/);
+  assert.match(job.raw, /"description":"Doktorandtjänst vid Uppsala universitet/);
   assert.match(job.raw, /href="\/sv\/universities\/uppsala-university"/);
 
   const about = await render("/sv/about", env);
@@ -346,4 +346,62 @@ test("sitemap lists every page in English and Swedish", () => {
   assert.ok(xml.includes("<url><loc>https://studysweden.pages.dev/sv/about</loc></url>"));
   assert.ok(xml.includes("<loc>https://studysweden.pages.dev/sv/job/a</loc><lastmod>2026-12-01</lastmod>"));
   assert.ok(xml.includes("<loc>https://studysweden.pages.dev/sv/universities/uppsala-university</loc>"));
+});
+
+test("Swedish pages use the universities' Swedish names; values and URLs stay English", async () => {
+  // Every university has a Swedish name; two use the same name in both languages.
+  assert.deepEqual(
+    UNIVERSITIES.filter((u) => u.nameSv === u.name).map((u) => u.name).sort(),
+    ["Jönköping University", "Karolinska Institutet"]
+  );
+  const env = { DB: fakeDb() };
+  const board = await render("/sv", env);
+  assert.match(board.raw, /<p class="meta">Uppsala universitet<br>/);
+  const job = await render(`/sv/job/${JOB.slug}`, env);
+  assert.match(job.raw, /<title>Doctoral student in ecology, Uppsala universitet/);
+  assert.match(job.raw, /<a href="\/sv\/universities\/uppsala-university">Uppsala universitet<\/a>/);
+  assert.match(job.raw, /"hiringOrganization":\{"@type":"Organization","name":"Uppsala universitet"/);
+
+  const uni = await render("/sv/universities/uppsala-university", env);
+  assert.match(uni.raw, /<h1 class="page-title">Doktorand-, postdoktor- och forskartjänster vid Uppsala universitet<\/h1>/);
+  assert.match(uni.raw, /"@type":"CollegeOrUniversity","name":"Uppsala universitet","alternateName":"Uppsala University"/);
+  assert.match(uni.raw, /Uppsala universitet annonserar sina lediga tjänster i Varbi/);
+  assert.match(uni.raw, /<a href="\/sv\/universities\/kth-royal-institute-of-technology">KTH Kungliga Tekniska högskolan<\/a>/);
+
+  // The hub sorts by the Swedish name, so Örebro comes last.
+  const hub = await render("/sv/universities", env);
+  const names = [...hub.raw.matchAll(/<article class="uni-card">\s*<h2><a href="[^"]*">([^<]*)<\/a>/g)].map((m) => m[1]);
+  assert.equal(names.length, UNIVERSITIES.length);
+  assert.equal(names[names.length - 1], "Örebro universitet");
+  assert.ok(names.includes("Göteborgs universitet") && !names.includes("University of Gothenburg"));
+
+  // English pages keep the English names and point at the Swedish one as an alternate name.
+  const en = await render("/universities/uppsala-university", env);
+  assert.match(en.raw, /"@type":"CollegeOrUniversity","name":"Uppsala University","alternateName":"Uppsala universitet"/);
+  assert.doesNotMatch(en.text, /Uppsala universitet/);
+});
+
+test("Swedish university filter shows Swedish names but keeps English values", async () => {
+  const db = {
+    prepare(sql) {
+      const stmt = {
+        bind: () => stmt,
+        first: async () => ROW,
+        all: async () => ({
+          results: /SELECT DISTINCT university/.test(sql)
+            ? [{ v: "Lund University" }, { v: "University of Gothenburg" }, { v: "Örebro University" }]
+            : [ROW],
+        }),
+        run: async () => ({ success: true }),
+      };
+      return stmt;
+    },
+  };
+  const { raw } = await render("/sv?uni=Lund%20University", { DB: db });
+  assert.match(
+    raw,
+    /<option value="">Alla lärosäten<\/option><option value="University of Gothenburg">Göteborgs universitet<\/option><option value="Lund University" selected>Lunds universitet<\/option><option value="Örebro University">Örebro universitet<\/option><\/select>/
+  );
+  const en = await render("/?uni=Lund%20University", { DB: db });
+  assert.match(en.raw, /<option value="Lund University" selected>Lund University<\/option>/);
 });
