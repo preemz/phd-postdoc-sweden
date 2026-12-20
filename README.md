@@ -13,7 +13,7 @@ A public board of open PhD (doctoral), postdoc and researcher vacancies at Swedi
 - Each listing has a detail page with deadline, department, city, reference number where the university publishes one, and a link to the official application page.
 - Visitors can star positions into a shortlist stored on their own device. There are no accounts and no tracking, and the shortlist is only stored after cookie consent.
 - `/alerts` saves email-alert preferences (email sending is not wired up yet; the page says so).
-- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" page (Ko-fi) and a Stripe payment page that takes Swish and cards. The board and job pages carry a short version of the same ask, and the yellow strip at the top of every page says "Support this project on Ko-fi or Swish" with both links. The footer links to `/support`.
+- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" page (Ko-fi) and a Stripe payment page that takes Swish and cards. The board and job pages carry a short version of the same ask, and the yellow strip at the top of every page says "Support this project on Ko-fi or Swish" with both links. Once the header scrolls out of view, the same line stays pinned to the top of the screen (except on `/support`); its × hides it for that page view, and nothing is stored. The footer links to `/support`.
 
 ## Stack
 

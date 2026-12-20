@@ -214,3 +214,14 @@ test("support links sit in the made-by strip, not the nav", async () => {
   const without = await render("/about", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
   assert.match(without.raw, /<span><a href="\/support">Support this project<\/a>\.<\/span>/);
 });
+
+test("donation line has a sticky copy that appears once the header scrolls away", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" };
+  const { raw } = await render("/phd-positions", env);
+  assert.match(raw, /<aside id="support-float" class="support-float" hidden aria-label="Support this project"><div class="in"><span>Support this project on <a href="https:\/\/ko-fi\.com\/example"/);
+  assert.match(raw, /new IntersectionObserver\(/);
+  assert.match(raw, /\.support-float\{position:fixed;/);
+  // Not on /support itself, which has the full buttons.
+  const support = await render("/support", env);
+  assert.doesNotMatch(support.raw, /id="support-float"/);
+});

@@ -323,6 +323,16 @@ footer.site{border-top:1px solid var(--line);color:var(--muted);font-size:13px}
 .cta .btn:hover{background:#00263F}
 footer.site{background:var(--blue-dark);border-top:0;color:#BFD9EA}
 footer.site a{color:var(--yellow)}
+/* Donation line that stays at the top once the header has scrolled away. */
+.support-float{position:fixed;left:0;right:0;top:0;z-index:60;background:var(--yellow);color:#0B2F4A;box-shadow:0 2px 8px rgba(11,47,74,.18)}
+.support-float:not([hidden]){animation:support-in .18s ease-out}
+@keyframes support-in{from{transform:translateY(-100%)}to{transform:none}}
+@media (prefers-reduced-motion:reduce){.support-float:not([hidden]){animation:none}}
+.support-float .in{max-width:1060px;margin:0 auto;padding:6px 20px;font-size:13.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.support-float a{color:#0B2F4A;font-weight:700}
+.support-float button{background:none;color:#0B2F4A;border:0;border-radius:6px;padding:2px 8px;font-size:20px;line-height:1;font-weight:700}
+.support-float button:hover{background:rgba(11,47,74,.1)}
+.made-strip a:focus-visible,.support-float a:focus-visible,.support-float button:focus-visible{outline-color:#0B2F4A}
 .cookie-banner{position:fixed;left:0;right:0;bottom:0;background:#FFF3C4;color:#0B2F4A;border-top:3px solid var(--yellow);z-index:50}
 .cookie-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 .cookie-in p{margin:0;max-width:640px;font-size:14px}
@@ -484,6 +494,19 @@ ${jsonLdScripts(jsonLd)}
   paint();
 })();
 </script>
+${active === "support" ? "" : `<aside id="support-float" class="support-float" hidden aria-label="Support this project"><div class="in"><span>${supportStrip()}</span><button type="button" id="support-float-close" aria-label="Hide this bar">×</button></div></aside>
+<script>
+(function(){
+  // Shown while the header (with the same line in the yellow strip) is out
+  // of view. Hiding it lasts for this page view only; nothing is stored.
+  var bar=document.getElementById('support-float');
+  var head=document.querySelector('header.site');
+  if(!bar||!head||!('IntersectionObserver' in window))return;
+  var closed=false;
+  new IntersectionObserver(function(entries){bar.hidden=closed||entries[0].isIntersecting;}).observe(head);
+  document.getElementById('support-float-close').addEventListener('click',function(){closed=true;bar.hidden=true;});
+})();
+</script>`}
 </body>
 </html>`;
 }
