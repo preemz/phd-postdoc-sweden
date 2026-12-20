@@ -209,10 +209,16 @@ test("sitemap lists type pages dated by their newest job", () => {
 
 test("support links sit in the made-by strip, not the nav", async () => {
   const withLinks = await render("/about", { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" });
-  assert.match(withLinks.raw, /<span>Support this project on <a href="https:\/\/ko-fi\.com\/example" target="_blank" rel="noopener">Ko-fi<\/a> or <a href="https:\/\/buy\.stripe\.com\/example" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish<\/a>\.<\/span>/);
+  const REASON_EN = /<span class="support-reason">Denmark, Norway and Finland are next, so we need more server capacity than the free hosting plan gives us\.<\/span>/.source;
+  assert.match(withLinks.raw, new RegExp(String.raw`<span>Support this project on <a href="https:\/\/ko-fi\.com\/example" target="_blank" rel="noopener">Ko-fi<\/a> or <a href="https:\/\/buy\.stripe\.com\/example" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish<\/a>\. ` + REASON_EN + String.raw`<\/span>`));
   assert.doesNotMatch(withLinks.raw, /<nav class="main"[\s\S]*?href="\/support"[\s\S]*?<\/nav>/);
   const without = await render("/about", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
-  assert.match(without.raw, /<span><a href="\/support">Support this project<\/a>\.<\/span>/);
+  assert.match(without.raw, new RegExp(String.raw`<span><a href="\/support">Support this project<\/a>\. ` + REASON_EN + String.raw`<\/span>`));
+  // Swedish, in the Swedish support page's words.
+  const sv = await render("/sv/about", { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" });
+  assert.match(sv.raw, /Swish<\/a>\. <span class="support-reason">Danmark, Norge och Finland står på tur, så vi behöver mer serverkapacitet än den kostnadsfria planen ger\.<\/span><\/span>/);
+  // The sticky bar drops the reason on phones; the top strip keeps it.
+  assert.match(withLinks.raw, /@media \(max-width:600px\)\{\.support-float \.support-reason\{display:none\}\}/);
 });
 
 test("donation line has a sticky copy that appears once the header scrolls away", async () => {

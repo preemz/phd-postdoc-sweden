@@ -459,6 +459,7 @@ footer.site a{color:var(--yellow)}
 .support-float a{color:#0B2F4A;font-weight:700}
 .support-float button{background:none;color:#0B2F4A;border:0;border-radius:6px;padding:2px 8px;font-size:20px;line-height:1;font-weight:700}
 .support-float button:hover{background:rgba(11,47,74,.1)}
+@media (max-width:600px){.support-float .support-reason{display:none}}
 .made-strip a:focus-visible,.support-float a:focus-visible,.support-float button:focus-visible{outline-color:#0B2F4A}
 .cookie-banner{position:fixed;left:0;right:0;bottom:0;background:#FFF3C4;color:#0B2F4A;border-top:3px solid var(--yellow);z-index:50}
 .cookie-in{max-width:1060px;margin:0 auto;padding:14px 20px;display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
@@ -1133,13 +1134,25 @@ function donateLabel(url) {
 }
 
 // "Support this project on Ko-fi or Swish." in the yellow strip on every page.
+// Why we ask, in the /support page's own words (see nordicAsk). The sticky
+// bar hides it on phones, where it would cover four lines of the page; the
+// yellow strip at the top always shows it.
+function supportReason() {
+  return `<span class="support-reason">${T(
+    "Denmark, Norway and Finland are next, so we need more server capacity than the free hosting plan gives us.",
+    "Danmark, Norge och Finland står på tur, så vi behöver mer serverkapacitet än den kostnadsfria planen ger."
+  )}</span>`;
+}
+
+// The support line in the yellow strip and the sticky bar.
 function supportStrip() {
   const links = [];
   if (donateUrl) links.push(`<a href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(donateLabel(donateUrl))}</a>`);
   if (swishUrl) links.push(`<a href="${esc(swishUrl)}" target="_blank" rel="noopener" title="${T("Swish or card, through Stripe", "Swish eller kort, via Stripe")}">Swish</a>`);
-  return links.length
+  const ask = links.length
     ? `${T("Support this project on", "Stöd projektet via")} ${links.join(T(" or ", " eller "))}.`
     : `<a href="${L("/support")}">${T("Support this project", "Stöd projektet")}</a>.`;
+  return `${ask} ${supportReason()}`;
 }
 
 function swishButton() {
