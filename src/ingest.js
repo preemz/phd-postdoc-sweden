@@ -288,7 +288,7 @@ export const SOURCES = [
 ];
 
 const PHD_RE = /ph\.?\s?d|doctoral|doktorand|forskarstuderande/i;
-const POSTDOC_RE = /postdoc|postdoktor|post-doctoral|postdoctoral/i;
+const POSTDOC_RE = /postdoc|postdoktor|post-doctoral|postdoctoral|posdoc|posdoktor/i;
 // Researcher roles: researcher / forskare (incl. senior-, gäst-, junior-),
 // research fellow / associate / scientist / specialist (forskningsspecialist),
 // research assistant / forskningsassistent / forskarassistent, staff scientist.
@@ -313,26 +313,56 @@ export function classifyType(title) {
   return null;
 }
 
-// Ordered keyword rules (EN + SV). First match wins; department text is
-// included because list rows often carry the field there, not in the title.
-// Chemistry runs before Life sciences so "Microbial Chemistry" and
-// biochemistry-in-a-chemistry-department land in Chemistry, not Medicine.
+// Ordered keyword rules (EN + SV), first match wins. The five computing fields
+// come first, so "machine learning for cancer genomics" or "AI for software
+// engineering" is filed under computing rather than the domain it serves.
+// Chemistry runs before Life sciences so "Microbial Chemistry" lands there;
+// biochemistry and geochemistry are left to Life sciences and Earth. Short
+// stems carry word boundaries where they hide inside other words ("sea" in
+// "researcher", "ecology" in "gynaecology", "informatik" in "bioinformatik").
+// Most other rules need whole words ("sea", "art", "law"), because inside
+// other words they matched things like "re-sea-rcher" and "st-art".
 const FIELD_RULES = [
-  ["Chemistry", /\bkemi\b|chemistry|chemical|kemisk|organometallic|electrolyte/i],
-  ["Life sciences & medicine", /medic|klinisk|clinical|cancer|tum[oö]r|immun|neuro|genet|protein|biomed|biolog|biology|farmak|pharm|patient|h[aä]lsa|disease|sjukdom|brain|microb|biochem|biokemi|molekyl|cell|stamcell|stem cell|psykolog|psycholog|fysiolog|physiolog|adipocyte|oncolog|onkolog/i],
-  ["Physics, materials & engineering", /fysik|physics|engineering|teknik|material|energy|energi|electrical|elektro|mekanik|mechanic|photon|fusion|plasma|battery|batteri|fluid|struktur|structural|space physics|astrophys|reglerteknik|automatic control|control theory/i],
-  ["Mathematics & computer science", /mathemat|matematik|computer|datavetenskap|data science|machine learning|maskininl[aä]rning|artificial intelligence|artificiell intelligens|software|programvaru|comput|ber[aä]knings|statistik|statistic|algorithm|algoritm|information technology|informationsteknik|\bAI\b|robot/i],
-  ["Earth, environment & climate", /earth|geolog|climate|klimat|environment|milj[oö]|marine|ocean|arctic|geografi|geograph|ecolog|ekologi|sustainab|h[aå]llbar|sea|hav|soil|mark\b/i],
-  ["Economics & business", /ekonom|economics|business|f[oö]retag|management|finans|finance|marknadsf|marketing|entrepren|innovation|organisation|organiz/i],
-  ["Social sciences", /sociolog|sociology|polit|psykolog|psycholog|education|pedagog|social|urban|regional|ethnolog|etnolog|information studies|informationsvetenskap|kriminolog|criminolog|demograph|migration|genus|gender|law|jurid|rätt|intervention|public health|folkh[aä]lsa/i],
-  ["Humanities", /histor|history|filosofi|philosophy|spr[aå]k|language|linguist|litteratur|literature|teolog|theolog|archaeolog|arkeolog|music|musik|film|konst|art\b|religion|philosoph/i],
+  ["Software engineering", /software engineering|programvaruteknik|mjukvaruteknik|mjukvaruutveckling|programvaruutveckling|software development|systemutveckling|requirements engineering|kravhantering|devops|software testing|programvarutestning/i],
+  ["AI & machine learning", /machine learning|maskininl[aä]rning|deep learning|djupinl[aä]rning|artificial intelligence|artificiell(?:a)? intelligens|\bAI(?![a-zåäö])|generative ai|large language model|language models?\b|\bLLMs?\b|neural networks?|neurala n[aä]tverk|neuro-?symbolic|neurosymbol|computer vision|datorseende|reinforcement learning|natural language processing|\bNLP\b|text mining/i],
+  ["Data science & statistics", /data science|statisti|bayesian|bayesiansk|big data|data analytics|dataanalys/i],
+  ["Computer science", /computer science|datavetenskap|datalogi|datateknik|computer engineering|computer and systems sciences|data- och systemvetenskap|(?<!bio)informati(?:k|cs)|information technology|informationsteknik|algorithm|algoritm|theoretical computer|formal verification|formell verifiering|formellt verifierad|formal methods?|formella metoder|theorem prov|formali[sz]ation|automated reasoning|cryptograph|kryptograf|cyber|distributed systems|distribuerade system|human-computer|m[aä]nniska-dator|interaction design|interaktionsdesign|scientific computing|high-performance comput|h[oö]gpresterande ber[aä]kning|quantum comput|kvantdator|programming|programmering|compiler|database|databas|data management|computer network|datorn[aä]tverk|computational linguistics|datorlingvistik|spr[aå]kteknologi|language technology|software|programvar|mjukvar|\bcomputing\b|\bcomputers?\b/i],
+  ["Mathematics", /mathemat|matematik|algebra|geometr|topolog|number theory|talteori|differential equation|differentialekvation|combinatori|kombinatori|probability theory|sannolikhetsteori|harmonic analysis|functional analysis|numerical analysis|numerisk analys/i],
+  ["Chemistry", /(?<!bio|geo)kemi(?:sk|teknik|\b)|(?<!bio|geo)chemi(?:stry|cal)|organometallic|electrolyte|cellulos/i],
+  ["Life sciences & medicine", /medic|klinisk|clinical|cancer|tum[oö]r|immun|neuro|genet|genom|\bDNA\b|\bRNA\b|mitochond|protein|proteom|biomed|biolog|biology|bioinformat|farmak|pharm|patient|h[aä]lsa|disease|sjukdom|brain|microb|mikrob|bacteri|bakteri|\bvirus|biochem|biokemi|molekyl|(?<!ex)cell(?!ulo)|stem cell|psykolog|psycholog|fysiolog|physiolog|adipocyte|oncolog|onkolog|obstetri|gyn(?:a)?ecolog|gynekolog|gerontolog|geriatri|epidemiolog|(?<!(?:power|nuclear|treatment|process|pilot) )\bplants?\b|\bv[aä]xt(?!basera)|zoolog|biotechnolog|bioteknik|h[aä]lso|psykiatri|psychiatr|osteopor|diabet|cardio|kardio|metabol|glycem|\bdiet\b|nutrition|receptor|omv[aå]rdnad|nursing|odontolog|oral health|dental|tandv[aå]rd|farma|l[aä]kar/i],
+  ["Physics, materials & engineering", /fysik|physics|engineering|teknik|material|energy|energi|electrical|electric|elektro|elektri|electronic|elektronik|eln[aä]t|power grid|power systems?|kraftsystem|elkraft|vindkraft|wind power|omriktar|drivsystem|automation|mekanik|mechanic|thermal|termisk|heat transfer|v[aä]rme[oö]verf[oö]ring|photon|fusion|plasma|battery|batteri|fluid|struktur|structural|space physics|astrophys|astronom|planet formation|exoplanet|rymd|spacecraft|avioni[ck]|radar|reglerteknik|reglerteori|automatic control|control theory|robot|signal processing|signalbehandling|thin film|tunnfilm|nano|microtechnolog|mikroteknik|circuit|fj[aä]rrv[aä]rme|district heating|microgrid|\bgrids?\b|h[aå]llfasthet|solar|sol(?:hybrid|cell|energi|kraft)/i],
+  ["Earth, environment & climate", /earth|geolog|geokemi|geochem|climate|klimat|(?<!(?:security|learning|work|working|digital|media) )environment|naturv[aå]rd|conservation|milj[oö]|marine|ocean|arctic|geografi|geograph|\becolog|ekologi|sustainab|h[aå]llbar|\bsea(?:s|floor|bed)?\b|\bhav(?!e)|\bsoil\b|\bmark(?:ens)?\b|forest|skog|agricult|jordbruk|lantbruk|water|vatten|hydrolog|atmosf[aä]r|atmospher|fj[aä]rranalys|remote sensing|pollinat|landscape|landskap|food systems?|resilience cent/i],
+  ["Economics & business", /ekonom|economics|business|f[oö]retag|management|finans|finance|marknadsf|marketing|entrepren|innovation|organi[sz]ation|econom|ledarskap|leadership/i],
+  ["Social sciences", /sociolog|sociology|polit|psykolog|psycholog|education|pedagog|social|urban|regional|ethnolog|etnolog|information studies|informationsvetenskap|kriminolog|criminolog|demograph|migration|genus|gender|\blaw\b|jurid|r[aä]tt|intervention|public health|folkh[aä]lsa|\bwar\b|krigsvetenskap|peace|fredsforskning|conflict|konflikt|human rights|\bmedia\b|medie|communication studies|journalis|terroris|statsvetenskap|arbetslivsvetenskap|teach|l[aä]rar|didakti|undervisning/i],
+  ["Humanities", /histor|history|filosofi|philosophy|spr[aå]k|language|linguist|litteratur|literature|teolog|theolog|archaeolog|arkeolog|music|musik|\bfilm\b|konst|\barts?\b|religion|philosoph|\benglish\b|engelska|multiling|flerspr[aå]k|pragmatic|pragmatik|viking/i],
 ];
 
-export function classifyField(text) {
+// The five computing fields share one entry in the board's field filter, so
+// a visitor can pick the whole group or one subfield.
+export const FIELD_GROUPS = [
+  {
+    name: "Computer science & mathematics",
+    fields: ["AI & machine learning", "Computer science", "Data science & statistics", "Software engineering", "Mathematics"],
+  },
+];
+// Every stored field value, in rule order, plus the fallback.
+export const FIELDS = [...FIELD_RULES.map(([field]) => field), "Interdisciplinary"];
+// The old single label, so bookmarked filter links still work.
+export const FIELD_ALIASES = { "Mathematics & computer science": "Computer science & mathematics" };
+
+function firstField(text) {
+  if (!text) return null;
   for (const [field, re] of FIELD_RULES) {
     if (re.test(text)) return field;
   }
-  return "Interdisciplinary";
+  return null;
+}
+
+// The title decides; the department name is only a fallback, because names
+// like "Department of Mathematics (incl. Math. Statistics)" or "Teachers and
+// researchers" say little about the position itself.
+export function classifyField(title, department = "") {
+  return firstField(title) || firstField(department) || "Interdisciplinary";
 }
 
 // Department strings on the list pages usually start with the university's own
@@ -475,7 +505,7 @@ export function parseVarbi(htmlText, source, stats = {}) {
       university: source.university,
       department,
       city: cells[1] || "",
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: null,
@@ -513,7 +543,7 @@ export function parseKth(htmlText, source, stats = {}) {
       university: source.university,
       department,
       city: cells[1] || "Stockholm",
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: null,
@@ -593,7 +623,7 @@ export function parseChalmers(htmlText, source, stats = {}) {
       university: source.university,
       department,
       city: "Gothenburg",
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: /^\d{6,}$/.test(cells[0] || "") ? cells[0] : null,
@@ -649,7 +679,7 @@ export function parseReachmee(htmlText, source, stats = {}) {
       university: source.university,
       department,
       city: (cityIdx >= 0 && !/^(?:undefined|-)?$/i.test(cells[cityIdx] || "") && cells[cityIdx]) || source.city || "",
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: ref || null,
@@ -693,7 +723,7 @@ export function parseLiu(jsonText, source, stats = {}) {
       university: source.university,
       department: dept,
       city: String(city || "").trim(),
-      field: classifyField(`${title} ${dept}`),
+      field: classifyField(title, dept),
       deadline: String(deadline),
       published_on: null,
       reference_no: referenceNo ? String(referenceNo) : null,
@@ -792,7 +822,7 @@ export function parseMau(htmlText, source, stats = {}) {
       university: source.university,
       department,
       city: "Malmö",
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: null,
@@ -839,7 +869,7 @@ export function parseVarbiApi(jsonText, source, stats = {}) {
       university: source.university,
       department,
       city: String(texts.placement || "").trim(),
-      field: classifyField(`${title} ${department}`),
+      field: classifyField(title, department),
       deadline,
       published_on: null,
       reference_no: item?.attributes?.reference ? String(item.attributes.reference) : null,

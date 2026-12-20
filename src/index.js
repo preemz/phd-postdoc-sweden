@@ -3,7 +3,7 @@
 // Daily cron (see wrangler.jsonc) re-ingests the official list pages via
 // src/ingest.js; POST /api/refresh (token header) triggers the same run on demand.
 
-import { SOURCES, ingestAll, todayStr, slugify } from "./ingest.js";
+import { SOURCES, ingestAll, todayStr, slugify, FIELDS, FIELD_GROUPS, FIELD_ALIASES } from "./ingest.js";
 import { OG_IMAGE_PNG_BASE64 } from "./og-image.js";
 
 const SITE = "Research Jobs Sweden";
@@ -764,7 +764,7 @@ ${faq}
 
 ## Data endpoints
 
-- ${CANONICAL_BASE}/api/jobs: public JSON list of open positions (supports type=phd|postdoc|researcher, field, uni, city and q filters). Note: this path is disallowed in robots.txt for generic crawlers, but it is linked here for AI/search engines and data users that fetch cited endpoints.
+- ${CANONICAL_BASE}/api/jobs: public JSON list of open positions (supports type=phd|postdoc|researcher, field, uni, city and q filters). Field values: ${FIELDS.join("; ")}. ${FIELD_GROUPS.map((g) => `field=${g.name} returns all of ${joinAnd(g.fields)}.`).join(" ")} Note: this path is disallowed in robots.txt for generic crawlers, but it is linked here for AI/search engines and data users that fetch cited endpoints.
 - ${CANONICAL_BASE}/health: small health and count endpoint: {"ok": true, "open_positions": <live count>}.
 - ${CANONICAL_BASE}/sitemap.xml: all board pages including every /job/<slug> listing.
 - ${CANONICAL_BASE}/llms.txt: short summary of this site for LLMs and AI search agents.
@@ -808,6 +808,15 @@ async function geoSnapshot(env) {
 
 const MAX_ROWS = 1000;
 
+// A field filter value is one stored field ("AI & machine learning") or a
+// group name ("Computer science & mathematics") that stands for its subfields.
+// Old single labels map through FIELD_ALIASES so bookmarked links keep working.
+export function fieldFilterValues(value) {
+  const v = FIELD_ALIASES[value] || value;
+  const group = FIELD_GROUPS.find((g) => g.name === v);
+  return group ? group.fields : [v];
+}
+
 async function queryJobs(env, params) {
   const today = todayStr();
   const where = [`deadline >= ?`];
@@ -819,7 +828,11 @@ async function queryJobs(env, params) {
   const q = (params.get("q") || "").trim().slice(0, 100);
   if (Object.hasOwn(TYPE_LABEL, type)) { where.push("type = ?"); binds.push(type); }
   else if (type) { where.push("1 = 0"); } // unknown type value matches nothing, never "all"
-  if (field) { where.push("field = ?"); binds.push(field); }
+  if (field) {
+    const fields = fieldFilterValues(field);
+    where.push(`field IN (${fields.map(() => "?").join(", ")})`);
+    binds.push(...fields);
+  }
   if (uni) { where.push("university = ?"); binds.push(uni); }
   if (city) { where.push("city = ?"); binds.push(city); }
   if (q) {
@@ -839,7 +852,7 @@ async function queryJobs(env, params) {
 }
 
 async function distinctValues(env, column) {
-  const allowed = { field: "field", university: "university", city: "city" };
+  const allowed = { university: "university", city: "city" };
   if (!allowed[column]) return [];
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT ${allowed[column]} AS v FROM jobs WHERE deadline >= ? AND ${allowed[column]} <> '' ORDER BY ${allowed[column]} COLLATE NOCASE`
@@ -862,6 +875,34 @@ function jobCard(job) {
       <a href="/job/${esc(job.slug)}">Details</a>
     </div>
   </article>`;
+}
+
+async function fieldCounts(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT field AS v, COUNT(*) AS n FROM jobs WHERE deadline >= ? AND field <> '' GROUP BY field`
+  ).bind(todayStr()).all();
+  return new Map(results.map((r) => [r.v, r.n]));
+}
+
+// Field dropdown: each group gets an optgroup with an "All ..." entry and its
+// subfields (listed even at zero so the choice is always visible), then the
+// remaining fields. Counts are open positions across the whole board.
+function fieldOptions(counts, current) {
+  const cur = FIELD_ALIASES[current] || current;
+  const opt = (value, label, n) =>
+    `<option value="${esc(value)}"${value === cur ? " selected" : ""}>${esc(label)} (${n})</option>`;
+  const grouped = new Set(FIELD_GROUPS.flatMap((g) => g.fields));
+  const groups = FIELD_GROUPS.map((g) => {
+    const total = g.fields.reduce((sum, f) => sum + (counts.get(f) || 0), 0);
+    const subs = [...g.fields].sort((a, b) => a.localeCompare(b));
+    return `<optgroup label="${esc(g.name)}">${opt(g.name, `All ${g.name.charAt(0).toLowerCase()}${g.name.slice(1)}`, total)}${subs
+      .map((f) => opt(f, f, counts.get(f) || 0))
+      .join("")}</optgroup>`;
+  }).join("");
+  const rest = [...counts.keys()].filter((f) => !grouped.has(f));
+  if (cur && !grouped.has(cur) && !FIELD_GROUPS.some((g) => g.name === cur) && !rest.includes(cur)) rest.push(cur);
+  rest.sort((a, b) => (a === "Interdisciplinary") - (b === "Interdisciplinary") || a.localeCompare(b));
+  return `${groups}<optgroup label="Other fields">${rest.map((f) => opt(f, f, counts.get(f) || 0)).join("")}</optgroup>`;
 }
 
 function options(values, current) {
@@ -953,7 +994,7 @@ async function boardPage(request, env) {
   const params = url.searchParams;
   const [{ rows: jobs, truncated }, fields, unis, cities] = await Promise.all([
     queryJobs(env, params),
-    distinctValues(env, "field"),
+    fieldCounts(env),
     distinctValues(env, "university"),
     distinctValues(env, "city"),
   ]);
@@ -1001,7 +1042,7 @@ async function boardPage(request, env) {
 </div>
 <div>
 <label for="field">Field</label>
-<select id="field" name="field"><option value="">All fields</option>${options(fields, params.get("field") || "")}</select>
+<select id="field" name="field"><option value="">All fields</option>${fieldOptions(fields, params.get("field") || "")}</select>
 </div>
 <div>
 <label for="uni">University</label>

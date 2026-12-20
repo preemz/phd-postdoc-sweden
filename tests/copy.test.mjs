@@ -225,3 +225,33 @@ test("donation line has a sticky copy that appears once the header scrolls away"
   const support = await render("/support", env);
   assert.doesNotMatch(support.raw, /id="support-float"/);
 });
+
+test("field filter: groups computing subfields and keeps the old label working", async () => {
+  const seen = [];
+  const recordingDb = {
+    prepare(sql) {
+      const stmt = {
+        bind: (...b) => { seen.push({ sql, binds: b }); return stmt; },
+        first: async () => ROW,
+        all: async () => ({ results: /GROUP BY field/.test(sql)
+          ? [{ v: "AI & machine learning", n: 5 }, { v: "Mathematics", n: 2 }, { v: "Chemistry", n: 3 }, { v: "Interdisciplinary", n: 1 }]
+          : [ROW] }),
+        run: async () => ({ success: true }),
+      };
+      return stmt;
+    },
+  };
+  const env = { DB: recordingDb };
+  const board = await render("/?field=Mathematics%20%26%20computer%20science", env);
+  // The old single label maps to the group, which is selected in the dropdown.
+  assert.match(board.raw, /<optgroup label="Computer science &amp; mathematics"><option value="Computer science &amp; mathematics" selected>All computer science &amp; mathematics \(7\)<\/option><option value="AI &amp; machine learning">AI &amp; machine learning \(5\)<\/option><option value="Computer science">Computer science \(0\)<\/option>/);
+  assert.match(board.raw, /<optgroup label="Other fields"><option value="Chemistry">Chemistry \(3\)<\/option><option value="Interdisciplinary">Interdisciplinary \(1\)<\/option><\/optgroup>/);
+  const jobsQuery = seen.find((q) => /SELECT \* FROM jobs WHERE/.test(q.sql) && /field IN/.test(q.sql));
+  assert.ok(jobsQuery, "board query filters by field IN (...)");
+  assert.deepEqual(jobsQuery.binds.slice(1), ["AI & machine learning", "Computer science", "Data science & statistics", "Software engineering", "Mathematics"]);
+
+  seen.length = 0;
+  await render("/api/jobs?field=AI%20%26%20machine%20learning", env);
+  const one = seen.find((q) => /field IN \(\?\)/.test(q.sql));
+  assert.deepEqual(one.binds.slice(1), ["AI & machine learning"]);
+});

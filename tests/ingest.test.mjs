@@ -65,7 +65,7 @@ test("stripTags decodes named and numeric entities once", () => {
 
 test("classifyField picks a field from title and department keywords", () => {
   assert.match(classifyField("PhD in Computational Oncology, Department of Oncology-Pathology"), /Life sciences/);
-  assert.match(classifyField("Doctoral student in Computer Science"), /Mathematics & computer science/);
+  assert.equal(classifyField("Doctoral student in Computer Science"), "Computer science");
   assert.match(classifyField("PhD student in Chemistry, Department of Chemistry - BMC"), /Chemistry/);
   assert.match(classifyField("Postdoc in urban and regional studies"), /Social sciences/);
   assert.equal(classifyField("PhD in Underwater Basket Weaving of Unusual Materials"), "Physics, materials & engineering");
@@ -77,6 +77,49 @@ test("classifyField: chemistry beats life sciences when both keywords present", 
     "Chemistry"
   );
   assert.equal(classifyField("PhD position in Biochemistry, Faculty of Chemistry, Department of Chemistry - BMC"), "Chemistry");
+});
+
+test("classifyField splits computing into AI, computer science, data science, software engineering and maths", () => {
+  assert.equal(classifyField("Doktorand inom maskininlärning"), "AI & machine learning");
+  assert.equal(classifyField("Doctoral student in large language model interpretability"), "AI & machine learning");
+  assert.equal(classifyField("Postdoktor i robotik och artificiell intelligens"), "AI & machine learning");
+  assert.equal(classifyField("Doktorand inom AI-driven upptäckt för distribuerade system"), "AI & machine learning");
+  assert.equal(classifyField("Postdoc in AI for software engineering"), "Software engineering");
+  assert.equal(classifyField("Doktorand inom mjukvaruteknik"), "Software engineering");
+  assert.equal(classifyField("Three Doctoral students in Mathematical Statistics"), "Data science & statistics");
+  assert.equal(classifyField("Postdoctoral Researcher in Biostatistics"), "Data science & statistics");
+  assert.equal(classifyField("Doctoral student in the Foundations of Cryptography"), "Computer science");
+  assert.equal(classifyField("Doktorand inom datavetenskap"), "Computer science");
+  assert.equal(classifyField("Doctoral student in algebra"), "Mathematics");
+  assert.equal(classifyField("Doktorander inom matematik"), "Mathematics");
+});
+
+test("classifyField reads the title first and the department only as a fallback", () => {
+  // KTH's EECS school name contains "datavetenskap"; the title says power systems.
+  assert.equal(
+    classifyField("Postdoktor inom skydd av vindkraftparker", "Skolan för elektroteknik och datavetenskap"),
+    "Physics, materials & engineering"
+  );
+  assert.equal(classifyField("Doktorand i skogspatologi", "Faculty of Forest Sciences"), "Earth, environment & climate");
+  assert.equal(classifyField("Research Assistant", "Department of Zoology"), "Life sciences & medicine");
+  assert.equal(classifyField("Researcher"), "Interdisciplinary");
+});
+
+test("classifyField avoids word-fragment matches", () => {
+  // "sea" inside "researcher", "ecology" inside "gynaecology", "informatik" inside "bioinformatik".
+  assert.equal(classifyField("Researcher in planet formation using N-body methods"), "Physics, materials & engineering");
+  assert.equal(classifyField("Research specialist to the division of obstetrics and gynaecology"), "Life sciences & medicine");
+  assert.equal(classifyField("Postdoktor inom bioinformatik"), "Life sciences & medicine");
+  assert.equal(classifyField("Doktorandtjänst inom biogeokemi och sjöfågelekologi"), "Earth, environment & climate");
+  assert.equal(
+    classifyField("Doctoral student in Peace and Development Research with a focus on human rights in responses to transnational organized crime"),
+    "Social sciences"
+  );
+  assert.equal(classifyField("Doctoral student in Language Technology"), "Computer science");
+});
+
+test("classifyType treats the 'Posdoctoral' misspelling as a postdoc", () => {
+  assert.equal(classifyType("Up to four Posdoctoral positions in Mathematics"), "postdoc");
 });
 
 test("todayStr uses the Europe/Stockholm calendar date, not UTC", () => {

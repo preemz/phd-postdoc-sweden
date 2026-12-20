@@ -10,6 +10,7 @@ A public board of open PhD (doctoral), postdoc and researcher vacancies at Swedi
 
 - Aggregates official Swedish university vacancy pages daily and keeps only PhD/doctoral, postdoc and researcher roles.
 - Search and filter by position type (PhD / postdoc / researcher), field, university and city; lists are sorted by deadline with urgency badges ("Closes today", "3 days left").
+- Computing is split into five fields: AI & machine learning, Computer science, Data science & statistics, Mathematics and Software engineering. The field dropdown groups them under "Computer science & mathematics", so you can pick the whole group or one subfield, and shows a count next to each field.
 - Each listing has a detail page with deadline, department, city, reference number where the university publishes one, and a link to the official application page.
 - Visitors can star positions into a shortlist stored on their own device. There are no accounts and no tracking, and the shortlist is only stored after cookie consent.
 - `/alerts` saves email-alert preferences (email sending is not wired up yet; the page says so).
@@ -69,7 +70,7 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/about` | How Swedish PhD/postdoc hiring works + FAQ |
 | `/alerts` | Save alert preferences (GET form, POST submit) |
 | `/support` | Nordic expansion, Ko-fi and Stripe (Swish) donation links |
-| `/api/jobs` | JSON list, same filters as the board (`?type=phd\|postdoc\|researcher&field=Chemistry&q=…`) |
+| `/api/jobs` | JSON list, same filters as the board (`?type=phd\|postdoc\|researcher&field=Chemistry&q=…`; `field=Computer science & mathematics` returns all five computing fields) |
 | `/api/refresh` | `POST` with `x-refresh-token` runs ingest on demand (401 without, 503 if secret unset) |
 | `/health` | `{ok, open_positions}` |
 | `/sitemap.xml`, `/robots.txt`, `/llms.txt`, `/llms-full.txt`, `/og.png` | SEO/AEO endpoints and the share image |
@@ -110,10 +111,12 @@ Verify live after deploy (a green deploy exit code is not verification): `/healt
 
 `scripts/indexnow.mjs` (after a deploy): submits the live sitemap URLs to IndexNow; `--dry-run` prints the payload.
 
+`scripts/reclassify.mjs --remote` (after changing the field or type rules): recomputes field and type for every stored row so the board shows the change before the next daily ingest. `--local` runs it against the `wrangler dev` database, and `--dry-run` only prints the changes.
+
 ## Notes and limits
 
 - Titles and deadlines are copied from the universities' official list pages at ingest time. A posting can close early or be edited; the official advert always governs.
-- Field is classified from title and department keywords (EN/SV). It is a browsing aid, not an official category.
+- Field is classified from title keywords (EN/SV), with the department name as a fallback when the title has none. The rules are in `FIELD_RULES` in `src/ingest.js`, first match wins. It is a browsing aid, not an official category. The old label "Mathematics & computer science" still works in links and maps to the new group.
 - Adding a university = one entry in `SOURCES` in `src/ingest.js` (Varbi tenants: `kind: "varbi"`; ReachMee "main" list pages: `kind: "reachmee"` with a `city`; KTH-style and JSON sources already share parsers) plus its EN/SV names in `UNI_ALIASES`; other recruitment systems need a small parser addition.
 - Pages *Functions* silently did not fire under wrangler 4.171 in this layout (static assets were served instead). The Advanced-Mode `public/_worker.js` proxy is the pattern that works.
 - Made by [Prima](https://www.linkedin.com/in/primawan). Feedback: work.primawan@gmail.com.
