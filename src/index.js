@@ -3,8 +3,33 @@
 // Daily cron (see wrangler.jsonc) re-ingests the official list pages via
 // src/ingest.js; POST /api/refresh (token header) triggers the same run on demand.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { SOURCES, ingestAll, todayStr, slugify, FIELDS, FIELD_GROUPS, FIELD_ALIASES } from "./ingest.js";
 import { OG_IMAGE_PNG_BASE64 } from "./og-image.js";
+
+// --- Language ---
+// Every page exists in English at its plain path and in Swedish under /sv
+// (/about and /sv/about). The language belongs to one request, and a Worker
+// serves many requests at once in the same isolate, so it lives in
+// AsyncLocalStorage (compatibility flag nodejs_als), never in a module
+// variable. Outside a request (unit tests, the cron) everything is English.
+const requestContext = new AsyncLocalStorage();
+function isSv() {
+  return requestContext.getStore()?.lang === "sv";
+}
+// Pick the English or the Swedish string for the current request.
+function T(en, sv) {
+  return isSv() ? sv : en;
+}
+// "/about" -> "/sv/about", "/" -> "/sv", "/?uni=X" -> "/sv?uni=X".
+export function svPath(path) {
+  if (path === "/" || path.startsWith("/?")) return `/sv${path.slice(1)}`;
+  return `/sv${path}`;
+}
+// A site path in the current request's language.
+function L(path) {
+  return isSv() ? svPath(path) : path;
+}
 
 const SITE = "Research Jobs Sweden";
 // Name until December 2026, kept as alternateName in the site markup so
@@ -27,6 +52,33 @@ const GEO_SNAPSHOT_FALLBACK = { total: 278, phd: 171, postdoc: 107, researcher: 
 // Position types (must match TYPES / the jobs.type CHECK constraint).
 const TYPE_LABEL = { phd: "PhD position", postdoc: "Postdoc", researcher: "Researcher role" };
 const TYPE_LONG = { phd: "PhD position", postdoc: "Postdoc position", researcher: "Researcher position" };
+const TYPE_LABEL_SV = { phd: "Doktorandtjänst", postdoc: "Postdoktor", researcher: "Forskartjänst" };
+const TYPE_LONG_SV = { phd: "Doktorandtjänst", postdoc: "Postdoktortjänst", researcher: "Forskartjänst" };
+function typeLong(type) {
+  return (isSv() ? TYPE_LONG_SV : TYPE_LONG)[type] || T("Research position", "Forskningstjänst");
+}
+
+// Field names are stored in English (they are also filter values); Swedish
+// pages show these labels instead.
+const FIELD_SV = {
+  "Software engineering": "Programvaruteknik",
+  "AI & machine learning": "AI och maskininlärning",
+  "Data science & statistics": "Data science och statistik",
+  "Computer science": "Datavetenskap",
+  Mathematics: "Matematik",
+  Chemistry: "Kemi",
+  "Life sciences & medicine": "Livsvetenskap och medicin",
+  "Physics, materials & engineering": "Fysik, material och teknik",
+  "Earth, environment & climate": "Geovetenskap, miljö och klimat",
+  "Economics & business": "Ekonomi och företagande",
+  "Social sciences": "Samhällsvetenskap",
+  Humanities: "Humaniora",
+  Interdisciplinary: "Tvärvetenskap",
+  "Computer science & mathematics": "Datavetenskap och matematik",
+};
+export function fieldLabel(field) {
+  return (isSv() && FIELD_SV[field]) || field;
+}
 // Swedish doctoral and postdoc employment is always fixed-term; researcher
 // roles can be either, so they carry no employment type.
 const FIXED_TERM = new Set(["phd", "postdoc"]);
@@ -42,6 +94,13 @@ export const TYPE_PAGES = {
     noun: ["PhD position", "PhD positions"],
     about:
       "A PhD position in Sweden (doktorandtjänst) is a paid job. You are employed by the university, usually for four years full-time, and admitted to a doctoral programme at the same time. The advert covers both, and its deadline is final.",
+    sv: {
+      title: "Doktorandtjänster i Sverige",
+      nav: "Doktorandtjänster",
+      noun: ["doktorandtjänst", "doktorandtjänster"],
+      about:
+        "En doktorandtjänst i Sverige är ett avlönat arbete. Du anställs av lärosätet, oftast på fyra år heltid, och antas samtidigt till forskarutbildningen. Annonsen gäller både anställningen och antagningen, och sista ansökningsdagen gäller utan undantag.",
+    },
   },
   postdoc: {
     path: "/postdoc-positions",
@@ -50,6 +109,13 @@ export const TYPE_PAGES = {
     noun: ["postdoc position", "postdoc positions"],
     about:
       "A postdoc in Sweden (postdoktor) is a fixed-term research job for someone who already has a doctorate, usually for two to three years. Many adverts ask for a PhD awarded within roughly the last three years, and some want it from a different university than the one hiring.",
+    sv: {
+      title: "Postdoktortjänster i Sverige",
+      nav: "Postdoktortjänster",
+      noun: ["postdoktortjänst", "postdoktortjänster"],
+      about:
+        "En postdoktor i Sverige är en tidsbegränsad forskningsanställning för dig som redan har en doktorsexamen, oftast på två till tre år. Många annonser kräver att examen är avlagd inom ungefär de senaste tre åren, och en del vill att den kommer från ett annat lärosäte än det som anställer.",
+    },
   },
   researcher: {
     path: "/researcher-positions",
@@ -58,9 +124,22 @@ export const TYPE_PAGES = {
     noun: ["researcher position", "researcher positions"],
     about:
       "This list covers researchers (forskare) at assistant, associate and senior level, research assistants (forskningsassistent), research fellows and staff scientists at Swedish universities. Research assistant roles usually don't need a doctorate, and researcher roles usually do. Most are fixed-term and paid for by a research project.",
+    sv: {
+      title: "Forskartjänster i Sverige",
+      nav: "Forskartjänster",
+      noun: ["forskartjänst", "forskartjänster"],
+      about:
+        "Listan omfattar biträdande forskare, forskare och seniora forskare, forskningsassistenter, research fellows och staff scientists vid svenska lärosäten. En tjänst som forskningsassistent kräver oftast ingen doktorsexamen, medan forskartjänster oftast gör det. De flesta är tidsbegränsade och finansieras av ett forskningsprojekt.",
+    },
   },
 };
 const TYPE_BY_PATH = new Map(Object.entries(TYPE_PAGES).map(([type, t]) => [t.path, type]));
+// A type page's words in the current language, with its path in that language.
+function typePageText(type) {
+  const t = TYPE_PAGES[type];
+  const words = isSv() ? t.sv : t;
+  return { title: words.title, nav: words.nav, noun: words.noun, about: words.about, path: L(t.path) };
+}
 
 // University home pages (keys match SOURCES). Used as hiringOrganization.sameAs
 // in JobPosting markup and linked from each university page.
@@ -138,12 +217,12 @@ function ogImageBytes() {
 
 function joinAnd(items) {
   if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+  return `${items.slice(0, -1).join(", ")} ${T("and", "och")} ${items[items.length - 1]}`;
 }
 
 function typeBadge(type) {
   const known = Object.hasOwn(TYPE_LABEL, type);
-  return `<span class="badge${known ? ` badge-${type}` : ""}">${esc(known ? TYPE_LABEL[type] : type)}</span>`;
+  return `<span class="badge${known ? ` badge-${type}` : ""}">${esc(known ? (isSv() ? TYPE_LABEL_SV : TYPE_LABEL)[type] : type)}</span>`;
 }
 
 // Optional donation link ("buy us a coffee"): a Ko-fi / Buy Me a Coffee /
@@ -165,7 +244,7 @@ export function donateHref(raw) {
 // Target for "buy us a coffee" links: the payment page when configured,
 // otherwise the explanatory /support page.
 function coffeeHref() {
-  return donateUrl || "/support";
+  return donateUrl || L("/support");
 }
 
 function esc(s) {
@@ -185,11 +264,11 @@ export function daysLeft(deadline, now = new Date()) {
   return Math.round((deadlineMs - todayMs) / 86400000);
 }
 
-export function daysLeftText(d) {
-  if (d < 0) return "Closed";
-  if (d === 0) return "Closes today";
-  if (d === 1) return "1 day left";
-  return `${d} days left`;
+export function daysLeftText(d, sv = isSv()) {
+  if (d < 0) return sv ? "Stängd" : "Closed";
+  if (d === 0) return sv ? "Stänger i dag" : "Closes today";
+  if (d === 1) return sv ? "1 dag kvar" : "1 day left";
+  return sv ? `${d} dagar kvar` : `${d} days left`;
 }
 
 // Only http(s) links may reach an href; anything else renders as "#".
@@ -215,7 +294,7 @@ function siteBase(request) {
 
 function deadlineBadge(deadline) {
   const d = daysLeft(deadline);
-  if (d < 0) return `<span class="badge badge-closed">Closed</span>`;
+  if (d < 0) return `<span class="badge badge-closed">${daysLeftText(d)}</span>`;
   if (d <= 7) return `<span class="badge badge-urgent">${daysLeftText(d)}</span>`;
   if (d <= 30) return `<span class="badge badge-soon">${daysLeftText(d)}</span>`;
   return `<span class="badge">${esc(deadline)}</span>`;
@@ -233,6 +312,7 @@ header.site{background:var(--blue-dark);color:#fff}
 nav.main{display:flex;gap:18px;flex-wrap:wrap;margin-left:auto}
 nav.main a{color:#e8f2fa;text-decoration:none;font-weight:600;font-size:15px}
 nav.main a:hover{text-decoration:underline}
+nav.main a.lang-switch{border:1px solid rgba(255,255,255,.55);border-radius:999px;padding:1px 10px;font-size:13px}
 .saved-pill{background:rgba(255,255,255,.24);border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}
 main{max-width:1060px;margin:0 auto;padding:28px 20px 56px}
 .hero h1{font-family:Georgia,"Times New Roman",serif;font-size:34px;line-height:1.15;margin:0 0 10px}
@@ -371,14 +451,28 @@ function jsonLdScripts(data) {
     .join("\n");
 }
 
+// The same page in the other language, query string kept, for the toggle.
+function otherLanguageHref() {
+  const store = requestContext.getStore();
+  const here = `${store?.path || "/"}${store?.search || ""}`;
+  return isSv() ? here : svPath(here);
+}
+
+// `path` is always the English path; the Swedish one is derived from it.
 function layout({ title, description, body, active = "", path = null, jsonLd = null, ogType = "website", noindex = false }) {
-  const canonical = path ? `${CANONICAL_BASE}${path}` : null;
+  const canonical = path ? `${CANONICAL_BASE}${L(path)}` : null;
+  const alternates =
+    path && !noindex
+      ? `<link rel="alternate" hreflang="en" href="${esc(`${CANONICAL_BASE}${path}`)}">
+<link rel="alternate" hreflang="sv" href="${esc(`${CANONICAL_BASE}${svPath(path)}`)}">
+<link rel="alternate" hreflang="x-default" href="${esc(`${CANONICAL_BASE}${path}`)}">`
+      : "";
   // Google shows about 60 characters of a title; long page titles drop the
   // site name rather than lose their own words.
   const brandTitle = `${title} · ${SITE}`;
   const fullTitle = brandTitle.length > 70 ? title : brandTitle;
   return `<!doctype html>
-<html lang="en">
+<html lang="${isSv() ? "sv" : "en"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -386,16 +480,18 @@ function layout({ title, description, body, active = "", path = null, jsonLd = n
 <meta name="description" content="${esc(description)}">
 <meta name="robots" content="${noindex ? "noindex, follow" : "index, follow, max-image-preview:large, max-snippet:-1"}">
 ${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ""}
+${alternates}
 <meta property="og:type" content="${esc(ogType)}">
 <meta property="og:site_name" content="${esc(SITE)}">
 <meta property="og:title" content="${esc(fullTitle)}">
 <meta property="og:description" content="${esc(description)}">
 ${canonical ? `<meta property="og:url" content="${esc(canonical)}">` : ""}
-<meta property="og:locale" content="en">
+<meta property="og:locale" content="${T("en_GB", "sv_SE")}">
+<meta property="og:locale:alternate" content="${T("sv_SE", "en_GB")}">
 <meta property="og:image" content="${CANONICAL_BASE}/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="PhD, postdoc and researcher jobs at Swedish universities, updated every morning">
+<meta property="og:image:alt" content="${T("PhD, postdoc and researcher jobs at Swedish universities, updated every morning", "Doktorand-, postdoktor- och forskartjänster vid svenska lärosäten, uppdaterade varje morgon")}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="${CANONICAL_BASE}/og.png">
 <meta name="twitter:title" content="${esc(fullTitle)}">
@@ -405,29 +501,39 @@ ${jsonLdScripts(jsonLd)}
 </head>
 <body>
 <header class="site">
-<div class="made-strip"><div class="in"><span>Made by <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a>. Send feedback to <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a>.</span><span>${supportStrip()}</span></div></div>
+<div class="made-strip"><div class="in"><span>${T("Made by", "Skapad av")} <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a>. ${T("Send feedback to", "Skicka synpunkter till")} <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a>.</span><span>${supportStrip()}</span></div></div>
 <div class="header-in">
-<a class="brand" href="/">${esc(SITE)}<span class="dot">.</span></a>
-<nav class="main" aria-label="Main">
-<a href="/"${active === "board" ? ' aria-current="page"' : ""}>Open positions</a>
-<a href="/universities"${active === "universities" ? ' aria-current="page"' : ""}>Universities</a>
-<a href="/about"${active === "about" ? ' aria-current="page"' : ""}>How to apply</a>
-<a href="/alerts"${active === "alerts" ? ' aria-current="page"' : ""}>Alerts</a>
-<span class="saved-pill" title="Saved on this device">★ <span id="saved-count">0</span> saved</span>
+<a class="brand" href="${L("/")}">${esc(SITE)}<span class="dot">.</span></a>
+<nav class="main" aria-label="${T("Main", "Huvudmeny")}">
+<a href="${L("/")}"${active === "board" ? ' aria-current="page"' : ""}>${T("Open positions", "Lediga tjänster")}</a>
+<a href="${L("/universities")}"${active === "universities" ? ' aria-current="page"' : ""}>${T("Universities", "Lärosäten")}</a>
+<a href="${L("/about")}"${active === "about" ? ' aria-current="page"' : ""}>${T("How to apply", "Så söker du")}</a>
+<a href="${L("/alerts")}"${active === "alerts" ? ' aria-current="page"' : ""}>${T("Alerts", "Bevakning")}</a>
+<span class="saved-pill" title="${T("Saved on this device", "Sparade på den här enheten")}">★ <span id="saved-count">0</span> ${T("saved", "sparade")}</span>
+<a class="lang-switch" href="${esc(otherLanguageHref())}" hreflang="${T("sv", "en")}" lang="${T("sv", "en")}">${T("Svenska", "English")}</a>
 </nav>
 </div></header>
 <main>${body}</main>
 <footer class="site"><div class="footer-in">
-<p class="footer-links">${Object.values(TYPE_PAGES).map((t) => `<a href="${t.path}">${t.nav}</a>`).join(" · ")} · <a href="/universities">Universities</a> · <a href="/support">Support this project</a></p>
-<p>This board is independent and not affiliated with the universities listed. We copy vacancies from the universities' official vacancy pages and recruitment systems every day. A posting can close early, and the official advert always takes precedence over this board. You apply on the university's own site, and this board never asks for a fee.</p>
-<p>This site sets no tracking or advertising cookies. The only optional storage remembers the positions you save, on this device, and only if you accept it below. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
+<p class="footer-links">${Object.keys(TYPE_PAGES).map((type) => { const t = typePageText(type); return `<a href="${t.path}">${t.nav}</a>`; }).join(" · ")} · <a href="${L("/universities")}">${T("Universities", "Lärosäten")}</a> · <a href="${L("/support")}">${T("Support this project", "Stöd projektet")}</a> · <a href="${esc(otherLanguageHref())}" hreflang="${T("sv", "en")}" lang="${T("sv", "en")}">${T("På svenska", "In English")}</a></p>
+<p>${T(
+    "This board is independent and not affiliated with the universities listed. We copy vacancies from the universities' official vacancy pages and recruitment systems every day. A posting can close early, and the official advert always takes precedence over this board. You apply on the university's own site, and this board never asks for a fee.",
+    "Listan är oberoende och har ingen koppling till lärosätena på den. Vi hämtar lediga tjänster från lärosätenas officiella sidor och rekryteringssystem varje dag. En annons kan stänga tidigare än planerat, och den officiella annonsen gäller alltid före den här listan. Du ansöker på lärosätets egen webbplats, och listan tar aldrig ut någon avgift."
+  )}</p>
+<p>${T(
+    "This site sets no tracking or advertising cookies. The only optional storage remembers the positions you save, on this device, and only if you accept it below.",
+    "Webbplatsen sätter inga cookies för spårning eller reklam. Den enda valfria lagringen kommer ihåg de tjänster du sparar, på den här enheten, och bara om du godkänner det nedan."
+  )} <a href="#cookies" id="cookie-settings">${T("Cookie settings", "Cookie-inställningar")}</a></p>
 </div></footer>
-<div id="cookie-banner" class="cookie-banner" hidden role="region" aria-label="Cookie consent">
+<div id="cookie-banner" class="cookie-banner" hidden role="region" aria-label="${T("Cookie consent", "Samtycke till cookies")}">
 <div class="cookie-in">
-<p>This site only uses the storage it needs to work, and it does no tracking or advertising. If you accept optional storage, it also remembers the positions you save, on this device only. You can accept that or keep to the necessary minimum.</p>
+<p>${T(
+    "This site only uses the storage it needs to work, and it does no tracking or advertising. If you accept optional storage, it also remembers the positions you save, on this device only. You can accept that or keep to the necessary minimum.",
+    "Webbplatsen använder bara den lagring som behövs för att den ska fungera, och den spårar inte och visar ingen reklam. Om du godkänner valfri lagring kommer den också ihåg de tjänster du sparar, bara på den här enheten. Du kan godkänna det eller hålla dig till det nödvändiga."
+  )}</p>
 <div class="cookie-actions">
-<button type="button" id="cookie-accept" class="btn">Accept all</button>
-<button type="button" id="cookie-necessary" class="btn btn-ghost">Only necessary</button>
+<button type="button" id="cookie-accept" class="btn">${T("Accept all", "Godkänn alla")}</button>
+<button type="button" id="cookie-necessary" class="btn btn-ghost">${T("Only necessary", "Bara nödvändiga")}</button>
 </div>
 </div>
 </div>
@@ -448,7 +554,7 @@ ${jsonLdScripts(jsonLd)}
     document.querySelectorAll('.save-btn').forEach(function(b){
       var on=saved.has(b.getAttribute('data-slug'));
       b.classList.toggle('is-saved',on);
-      b.textContent=on?'★ Saved':'☆ Save';
+      b.textContent=on?${JSON.stringify(T("★ Saved", "★ Sparad"))}:${JSON.stringify(T("☆ Save", "☆ Spara"))};
       b.setAttribute('aria-pressed',on?'true':'false');
     });
     var c=document.getElementById('saved-count'); if(c)c.textContent=saved.size;
@@ -494,7 +600,7 @@ ${jsonLdScripts(jsonLd)}
   paint();
 })();
 </script>
-${active === "support" ? "" : `<aside id="support-float" class="support-float" hidden aria-label="Support this project"><div class="in"><span>${supportStrip()}</span><button type="button" id="support-float-close" aria-label="Hide this bar">×</button></div></aside>
+${active === "support" ? "" : `<aside id="support-float" class="support-float" hidden aria-label="${T("Support this project", "Stöd projektet")}"><div class="in"><span>${supportStrip()}</span><button type="button" id="support-float-close" aria-label="${T("Hide this bar", "Dölj raden")}">×</button></div></aside>
 <script>
 (function(){
   // Shown while the header (with the same line in the yellow strip) is out
@@ -542,12 +648,15 @@ function jsonPage(obj, status = 200) {
 // --- SEO / AEO structured-data builders (pure, unit-tested) ---
 
 export function jobPostingLd(job, orgSite) {
-  const typeLabel = TYPE_LONG[job.type] || "Research position";
+  const typeLabel = typeLong(job.type);
   const ld = {
     "@context": "https://schema.org",
     "@type": "JobPosting",
     title: job.title,
-    description: `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
+    description: T(
+      `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sweden. Application deadline ${job.deadline}. Apply via the official posting: ${job.apply_url}`,
+      `${typeLabel} vid ${job.university}${job.department ? `, ${job.department}` : ""}, ${job.city}, Sverige. Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen: ${job.apply_url}`
+    ),
     datePosted: job.published_on || job.first_seen,
     validThrough: `${job.deadline}T23:59:59${stockholmOffset(job.deadline)}`,
     ...(FIXED_TERM.has(job.type) ? { employmentType: "TEMPORARY" } : {}),
@@ -565,7 +674,7 @@ export function jobPostingLd(job, orgSite) {
     url: job.apply_url,
   };
   if (job.reference_no) {
-    ld.identifier = { "@type": "PropertyValue", name: "Reference number", value: job.reference_no };
+    ld.identifier = { "@type": "PropertyValue", name: T("Reference number", "Referensnummer"), value: job.reference_no };
   }
   return ld;
 }
@@ -587,7 +696,8 @@ export function breadcrumbLd(items) {
 // change daily; a job page, a type page and a university page change when a
 // position is first seen (last_seen moves every morning, so it would make every date
 // look new and Google would stop trusting them). /about and /support carry
-// no date. /alerts is noindex and left out.
+// no date. /alerts is noindex and left out. Every page is listed twice, in
+// English and under /sv; the pages link each other with hreflang.
 export function buildSitemapXml(rows, today) {
   const typeLastmod = new Map();
   for (const r of rows) {
@@ -614,7 +724,7 @@ export function buildSitemapXml(rows, today) {
       .map(([name, lastmod]) => ({ loc: uniPath(name), lastmod })),
   ];
   for (const r of rows) urls.push({ loc: `/job/${r.slug}`, lastmod: r.first_seen || today });
-  const body = urls
+  const body = [...urls, ...urls.map((u) => ({ ...u, loc: svPath(u.loc) }))]
     .map((u) => `  <url><loc>${CANONICAL_BASE}${u.loc}</loc>${u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : ""}</url>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
@@ -649,11 +759,44 @@ export const FAQS = [
   },
 ];
 
+// The same questions for /sv/about.
+export const FAQS_SV = [
+  {
+    q: "Hur söker jag en doktorandtjänst i Sverige?",
+    a: "Hitta en utannonserad doktorandtjänst och ansök sedan i lärosätets eget rekryteringssystem via den officiella annonsen före sista ansökningsdag. En ansökan innehåller oftast ett CV, ett kort personligt brev om varför du passar för projektet och examensbevis eller betygsutdrag. Listan länkar till varje officiell annons. Följ alltid dokumentlistan i själva annonsen.",
+  },
+  {
+    q: "Är doktorandtjänster i Sverige avlönade?",
+    a: "Ja. En svensk doktorandtjänst är en anställning med lön vid lärosätet, oftast på fyra år heltid enligt kollektivavtal. Tjänsten kombinerar vanligtvis forskning och doktorandkurser med en del undervisning eller institutionsarbete. Du blir både antagen till forskarutbildningen och anställd av institutionen.",
+  },
+  {
+    q: "Vad är en postdoktortjänst i Sverige?",
+    a: "En postdoktor är en tidsbegränsad forskningsanställning på heltid för den som redan har en doktorsexamen, ofta på två till tre år. Många annonser kräver att doktorsexamen är avlagd inom ungefär de senaste tre åren, och en del kräver att den kommer från ett annat lärosäte. Kontrollera alltid tidsgränsen i den aktuella annonsen.",
+  },
+  {
+    q: "Vilka forskartjänster finns på listan förutom doktorand- och postdoktortjänster?",
+    a: "Listan tar också med forskare, bland annat biträdande forskare, forskare och seniora forskare, samt forskningsassistenter, research fellows och staff scientists. Tjänster som forskningsassistent kräver oftast ingen doktorsexamen och kan vara ett steg mot en doktorandtjänst, medan forskartjänster oftast gör det. Forskningsingenjörer, koordinatorer och andra stödtjänster finns inte med. Den officiella annonsen anger de exakta kraven.",
+  },
+  {
+    q: "Behöver jag kunna svenska för en doktorand- eller postdoktortjänst i Sverige?",
+    a: "Inte alltid. Många forskningstjänster utannonseras och bedrivs på engelska, men vissa innehåller undervisning, kliniskt arbete eller handledning som kräver svenska. Annonsen anger eventuella språkkrav, så läs den innan du ansöker.",
+  },
+  {
+    q: "När stänger ansökningarna till doktorand- och postdoktortjänster i Sverige?",
+    a: "Varje annons har sin egen sista ansökningsdag, ofta några veckor efter att den publicerats, och sena ansökningar tas inte emot. På den här listan visar varje annons sin sista ansökningsdag, och listan är sorterad efter den, med den närmaste först.",
+  },
+];
+
+function faqs() {
+  return isSv() ? FAQS_SV : FAQS;
+}
+
 export function faqLd() {
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    mainEntity: FAQS.map((f) => ({
+    inLanguage: T("en", "sv"),
+    mainEntity: faqs().map((f) => ({
       "@type": "Question",
       name: f.q,
       acceptedAnswer: { "@type": "Answer", text: f.a },
@@ -694,6 +837,7 @@ export function buildLlmsTxt(snap) {
 ## Key facts
 
 - Name: ${SITE}, called ${FORMER_SITE_NAME} until December 2026.
+- Languages: English, and Swedish under ${CANONICAL_BASE}/sv (for example ${CANONICAL_BASE}/sv/about). Job titles are shown as the university wrote them.
 - Coverage: ${names.join(", ")}.
 - Scope: only PhD (doctoral/doktorand), postdoc and researcher positions; professors, lecturers, research engineers and other roles are excluded at ingest.
 - Next: the same approach for universities in Denmark, Norway and Finland (reader-supported: ${CANONICAL_BASE}/support).
@@ -865,14 +1009,14 @@ function jobCard(job) {
     <div class="job-top">
       ${typeBadge(job.type)}
       ${deadlineBadge(job.deadline)}
-      <span class="badge">${esc(job.field)}</span>
+      <span class="badge">${esc(fieldLabel(job.field))}</span>
     </div>
-    <h2><a href="/job/${esc(job.slug)}">${esc(job.title)}</a></h2>
-    <p class="meta">${esc(job.university)}${job.department ? ` · ${esc(job.department)}` : ""}<br>${esc(job.city)} · Deadline ${esc(job.deadline)}</p>
+    <h2><a href="${L(`/job/${esc(job.slug)}`)}">${esc(job.title)}</a></h2>
+    <p class="meta">${esc(job.university)}${job.department ? ` · ${esc(job.department)}` : ""}<br>${esc(job.city)} · ${T("Deadline", "Sista ansökningsdag")} ${esc(job.deadline)}</p>
     <div class="actions">
-      <a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">Apply on official site ↗</a>
-      <button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">☆ Save</button>
-      <a href="/job/${esc(job.slug)}">Details</a>
+      <a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">${T("Apply on official site", "Ansök på den officiella sidan")} ↗</a>
+      <button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">${T("☆ Save", "☆ Spara")}</button>
+      <a href="${L(`/job/${esc(job.slug)}`)}">${T("Details", "Mer information")}</a>
     </div>
   </article>`;
 }
@@ -894,15 +1038,17 @@ function fieldOptions(counts, current) {
   const grouped = new Set(FIELD_GROUPS.flatMap((g) => g.fields));
   const groups = FIELD_GROUPS.map((g) => {
     const total = g.fields.reduce((sum, f) => sum + (counts.get(f) || 0), 0);
-    const subs = [...g.fields].sort((a, b) => a.localeCompare(b));
-    return `<optgroup label="${esc(g.name)}">${opt(g.name, `All ${g.name.charAt(0).toLowerCase()}${g.name.slice(1)}`, total)}${subs
-      .map((f) => opt(f, f, counts.get(f) || 0))
+    const subs = [...g.fields].sort((a, b) => fieldLabel(a).localeCompare(fieldLabel(b), T("en", "sv")));
+    const label = fieldLabel(g.name);
+    const lower = `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+    return `<optgroup label="${esc(label)}">${opt(g.name, T(`All ${lower}`, `Allt inom ${lower}`), total)}${subs
+      .map((f) => opt(f, fieldLabel(f), counts.get(f) || 0))
       .join("")}</optgroup>`;
   }).join("");
   const rest = [...counts.keys()].filter((f) => !grouped.has(f));
   if (cur && !grouped.has(cur) && !FIELD_GROUPS.some((g) => g.name === cur) && !rest.includes(cur)) rest.push(cur);
-  rest.sort((a, b) => (a === "Interdisciplinary") - (b === "Interdisciplinary") || a.localeCompare(b));
-  return `${groups}<optgroup label="Other fields">${rest.map((f) => opt(f, f, counts.get(f) || 0)).join("")}</optgroup>`;
+  rest.sort((a, b) => (a === "Interdisciplinary") - (b === "Interdisciplinary") || fieldLabel(a).localeCompare(fieldLabel(b), T("en", "sv")));
+  return `${groups}<optgroup label="${T("Other fields", "Övriga ämnesområden")}">${rest.map((f) => opt(f, fieldLabel(f), counts.get(f) || 0)).join("")}</optgroup>`;
 }
 
 function options(values, current) {
@@ -912,12 +1058,20 @@ function options(values, current) {
 }
 
 // Nordic-expansion ask, shown on the board and the /support page.
-const NORDIC_ASK =
-  "Denmark, Norway and Finland are next. We want to do for their universities what this board already does for Sweden: read the official vacancy lists every morning and put every open position in one list sorted by deadline. That means fetching many more pages each day and running a much bigger database, so we need more server capacity than the free hosting plan gives us.";
-const COFFEE_ASK =
-  "If this list helped you, a token of gratitude to pay for a coffee will not hurt. The money goes to server costs for the Nordic expansion.";
+function nordicAsk() {
+  return T(
+    "Denmark, Norway and Finland are next. We want to do for their universities what this board already does for Sweden: read the official vacancy lists every morning and put every open position in one list sorted by deadline. That means fetching many more pages each day and running a much bigger database, so we need more server capacity than the free hosting plan gives us.",
+    "Danmark, Norge och Finland står på tur. Vi vill göra för deras lärosäten det som listan redan gör för Sverige: läsa de officiella sidorna med lediga jobb varje morgon och samla alla lediga tjänster i en lista sorterad efter sista ansökningsdag. Det betyder att vi hämtar många fler sidor varje dag och kör en mycket större databas, så vi behöver mer serverkapacitet än den kostnadsfria planen ger."
+  );
+}
+function coffeeAsk() {
+  return T(
+    "If this list helped you, a token of gratitude to pay for a coffee will not hurt. The money goes to server costs for the Nordic expansion.",
+    "Har listan hjälpt dig? Då skadar det inte att bjuda på en kaffe som tack. Pengarna går till serverkostnaderna för utbyggnaden till resten av Norden."
+  );
+}
 
-function coffeeButton(label = "☕ Buy us a coffee") {
+function coffeeButton(label = T("☕ Buy us a coffee", "☕ Bjud oss på en kaffe")) {
   if (!donateUrl) return "";
   return `<a class="btn btn-coffee" href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`;
 }
@@ -927,61 +1081,82 @@ function donateLabel(url) {
   if (host.endsWith("ko-fi.com")) return "Ko-fi";
   if (host.endsWith("buymeacoffee.com")) return "Buy Me a Coffee";
   if (host.endsWith("stripe.com")) return "Stripe";
-  return "our donation page";
+  return T("our donation page", "vår donationssida");
 }
 
 // "Support this project on Ko-fi or Swish." in the yellow strip on every page.
 function supportStrip() {
   const links = [];
   if (donateUrl) links.push(`<a href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(donateLabel(donateUrl))}</a>`);
-  if (swishUrl) links.push(`<a href="${esc(swishUrl)}" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish</a>`);
-  return links.length ? `Support this project on ${links.join(" or ")}.` : `<a href="/support">Support this project</a>.`;
+  if (swishUrl) links.push(`<a href="${esc(swishUrl)}" target="_blank" rel="noopener" title="${T("Swish or card, through Stripe", "Swish eller kort, via Stripe")}">Swish</a>`);
+  return links.length
+    ? `${T("Support this project on", "Stöd projektet via")} ${links.join(T(" or ", " eller "))}.`
+    : `<a href="${L("/support")}">${T("Support this project", "Stöd projektet")}</a>.`;
 }
 
 function swishButton() {
   if (!swishUrl) return "";
-  return `<a class="btn btn-swish" href="${esc(swishUrl)}" target="_blank" rel="noopener">Swish or card (Stripe) ↗</a>`;
+  return `<a class="btn btn-swish" href="${esc(swishUrl)}" target="_blank" rel="noopener">${T("Swish or card (Stripe)", "Swish eller kort (Stripe)")} ↗</a>`;
 }
 
 function nordicChips() {
-  return `<div class="nordic" aria-label="Coverage"><span class="live">Sweden: live</span><span>Denmark: planned</span><span>Norway: planned</span><span>Finland: planned</span></div>`;
+  return T(
+    `<div class="nordic" aria-label="Coverage"><span class="live">Sweden: live</span><span>Denmark: planned</span><span>Norway: planned</span><span>Finland: planned</span></div>`,
+    `<div class="nordic" aria-label="Täckning"><span class="live">Sverige: i drift</span><span>Danmark: planerat</span><span>Norge: planerat</span><span>Finland: planerat</span></div>`
+  );
 }
 
 function supportBand() {
-  return `<section class="support-band" aria-label="Support this board">
-<h2>Help take this board Nordic</h2>
+  return `<section class="support-band" aria-label="${T("Support this board", "Stöd listan")}">
+<h2>${T("Help take this board Nordic", "Hjälp oss ta listan till hela Norden")}</h2>
 ${nordicChips()}
-<p>${esc(NORDIC_ASK)}</p>
-<p>${esc(COFFEE_ASK)}</p>
-<p>${coffeeButton()} <a href="/support" style="color:#fff;margin-left:8px">Why we ask</a></p>
+<p>${esc(nordicAsk())}</p>
+<p>${esc(coffeeAsk())}</p>
+<p>${coffeeButton()} <a href="${L("/support")}" style="color:#fff;margin-left:8px">${T("Why we ask", "Därför frågar vi")}</a></p>
 </section>`;
 }
 
 function supportPage() {
   const body = `
-<h1 class="page-title">Support ${esc(SITE)}</h1>
+<h1 class="page-title">${T("Support", "Stöd")} ${esc(SITE)}</h1>
 <section class="support-band" style="margin-top:0">
-<h2>Help take this board Nordic</h2>
+<h2>${T("Help take this board Nordic", "Hjälp oss ta listan till hela Norden")}</h2>
 ${nordicChips()}
-<p>The board is free, has no ads and never charges a fee to apply, and we intend to keep it that way.</p>
-<p>${esc(NORDIC_ASK)}</p>
-<p>${esc(COFFEE_ASK)}</p>
-${donateUrl || swishUrl ? `<p class="pay-buttons">${coffeeButton()}${swishButton()}</p>` : `<p><b>The donation link isn't set up yet. Check back soon.</b></p>`}
-${swishUrl ? `<p class="pay-note">Ko-fi takes cards and PayPal. Swish works with a Swedish bank account and Mobile BankID.</p>` : ""}
+<p>${T(
+    "The board is free, has no ads and never charges a fee to apply, and we intend to keep it that way.",
+    "Listan är gratis, har ingen reklam och tar aldrig betalt för att du ska kunna söka, och så vill vi att det förblir."
+  )}</p>
+<p>${esc(nordicAsk())}</p>
+<p>${esc(coffeeAsk())}</p>
+${donateUrl || swishUrl ? `<p class="pay-buttons">${coffeeButton()}${swishButton()}</p>` : `<p><b>${T("The donation link isn't set up yet. Check back soon.", "Länken för att ge ett bidrag är inte klar än. Titta in igen snart.")}</b></p>`}
+${swishUrl ? `<p class="pay-note">${T("Ko-fi takes cards and PayPal. Swish works with a Swedish bank account and Mobile BankID.", "Ko-fi tar kort och PayPal. Swish fungerar med ett svenskt bankkonto och Mobilt BankID.")}</p>` : ""}
 </section>
 <div class="job" style="margin-top:18px">
-<h2>What a coffee pays for</h2>
+${T(
+    `<h2>What a coffee pays for</h2>
 <p>Every morning the board fetches ${SOURCES.length} official vacancy lists in Sweden. Denmark, Norway and Finland add dozens more, which is more than one run on the free plan is allowed to fetch and write. The money also pays for the database behind the job pages, the search filters and the public JSON API. Each recruitment system needs its own reader, and when a university changes its pages we have to fix that reader quickly so nobody misses a deadline.</p>
 <h2>Before you give</h2>
 <ul>
 <li>Giving is optional and unlocks nothing. Every listing stays free for everyone.</li>
 <li>The payment provider handles the payment, and this site never sees your card or bank details.</li>
 <li>If you can't give, sharing the board with someone who is applying helps too.</li>
-</ul>
+</ul>`,
+    `<h2>Vad en kaffe betalar för</h2>
+<p>Varje morgon hämtar listan ${SOURCES.length} officiella listor med lediga jobb i Sverige. Danmark, Norge och Finland lägger till flera dussin till, vilket är mer än en körning på den kostnadsfria planen får hämta och skriva. Pengarna betalar också databasen bakom annonssidorna, sökfiltren och det öppna JSON-API:et. Varje rekryteringssystem behöver sin egen läsare, och när ett lärosäte ändrar sina sidor måste vi snabbt laga läsaren så att ingen missar en sista ansökningsdag.</p>
+<h2>Innan du ger något</h2>
+<ul>
+<li>Det är frivilligt att ge och det låser inte upp något. Alla annonser är fortsatt gratis för alla.</li>
+<li>Betalningen sköts av betaltjänsten, och webbplatsen ser aldrig dina kort- eller bankuppgifter.</li>
+<li>Om du inte kan ge något hjälper det också att tipsa någon som söker om listan.</li>
+</ul>`
+  )}
 </div>`;
   return htmlPage(
-    "Support",
-    "Buy us a coffee to help take this free PhD, postdoc and researcher board to universities in Denmark, Norway and Finland.",
+    T("Support", "Stöd projektet"),
+    T(
+      "Buy us a coffee to help take this free PhD, postdoc and researcher board to universities in Denmark, Norway and Finland.",
+      "Bjud oss på en kaffe och hjälp till att ta den här gratislistan med doktorand-, postdoktor- och forskartjänster till lärosäten i Danmark, Norge och Finland."
+    ),
     body,
     "support",
     200,
@@ -1008,77 +1183,99 @@ async function boardPage(request, env) {
   ).bind(todayStr()).first();
 
   const type = params.get("type") || "";
+  const n = (v) => v ?? 0;
+  const sel = (on) => (on ? " selected" : "");
   const body = `
 <section class="hero-band">
-<h1>PhD, postdoc and researcher positions in Sweden</h1>
-<p>This board collects open doctoral, postdoc and researcher vacancies from the official job portals of ${SOURCES.length} Swedish universities and sorts them by closing date. Each listing links to the official posting, and you apply on the university's own site. On ${todayStr()} there are ${totals?.total ?? 0} open positions (${totals?.phd ?? 0} PhD, ${totals?.postdoc ?? 0} postdoc, ${totals?.researcher ?? 0} researcher) at ${totals?.unis ?? 0} universities. We refresh the list every morning.</p>
+<h1>${T("PhD, postdoc and researcher positions in Sweden", "Doktorand-, postdoktor- och forskartjänster i Sverige")}</h1>
+<p>${T(
+    `This board collects open doctoral, postdoc and researcher vacancies from the official job portals of ${SOURCES.length} Swedish universities and sorts them by closing date. Each listing links to the official posting, and you apply on the university's own site. On ${todayStr()} there are ${n(totals?.total)} open positions (${n(totals?.phd)} PhD, ${n(totals?.postdoc)} postdoc, ${n(totals?.researcher)} researcher) at ${n(totals?.unis)} universities. We refresh the list every morning.`,
+    `Listan samlar lediga doktorand-, postdoktor- och forskartjänster från de officiella jobbportalerna vid ${SOURCES.length} svenska lärosäten och sorterar dem efter sista ansökningsdag. Varje annons länkar till den officiella annonsen, och du ansöker på lärosätets egen webbplats. Den ${todayStr()} finns det ${n(totals?.total)} lediga tjänster (${n(totals?.phd)} doktorand, ${n(totals?.postdoc)} postdoktor, ${n(totals?.researcher)} forskare) vid ${n(totals?.unis)} lärosäten. Vi uppdaterar listan varje morgon.`
+  )}</p>
 </section>
-<div class="stats" aria-label="Board summary">
-<div class="stat"><b>${totals?.total ?? 0}</b><span>Open positions</span></div>
-<a class="stat" href="${TYPE_PAGES.phd.path}"><b>${totals?.phd ?? 0}</b><span>PhD positions</span></a>
-<a class="stat" href="${TYPE_PAGES.postdoc.path}"><b>${totals?.postdoc ?? 0}</b><span>Postdocs</span></a>
-<a class="stat" href="${TYPE_PAGES.researcher.path}"><b>${totals?.researcher ?? 0}</b><span>Researcher roles</span></a>
-<a class="stat" href="/universities"><b>${totals?.unis ?? 0}</b><span>Universities</span></a>
+<div class="stats" aria-label="${T("Board summary", "Sammanfattning")}">
+<div class="stat"><b>${n(totals?.total)}</b><span>${T("Open positions", "Lediga tjänster")}</span></div>
+<a class="stat" href="${typePageText("phd").path}"><b>${n(totals?.phd)}</b><span>${T("PhD positions", "Doktorandtjänster")}</span></a>
+<a class="stat" href="${typePageText("postdoc").path}"><b>${n(totals?.postdoc)}</b><span>${T("Postdocs", "Postdoktorer")}</span></a>
+<a class="stat" href="${typePageText("researcher").path}"><b>${n(totals?.researcher)}</b><span>${T("Researcher roles", "Forskartjänster")}</span></a>
+<a class="stat" href="${L("/universities")}"><b>${n(totals?.unis)}</b><span>${T("Universities", "Lärosäten")}</span></a>
 </div>
-<section class="steps" aria-label="How it works">
-<div class="step"><b>1. Browse by deadline</b><p>The soonest deadlines come first, so a position you like doesn't close while you're still deciding.</p></div>
+<section class="steps" aria-label="${T("How it works", "Så fungerar det")}">
+${T(
+    `<div class="step"><b>1. Browse by deadline</b><p>The soonest deadlines come first, so a position you like doesn't close while you're still deciding.</p></div>
 <div class="step"><b>2. Save your shortlist</b><p>Star the positions you like. The list is kept on this device, and you don't need an account.</p></div>
-<div class="step"><b>3. Apply at the university</b><p>Every button goes to the official posting, where the requirements and application form live.</p></div>
+<div class="step"><b>3. Apply at the university</b><p>Every button goes to the official posting, where the requirements and application form live.</p></div>`,
+    `<div class="step"><b>1. Bläddra efter sista ansökningsdag</b><p>De närmaste sista ansökningsdagarna kommer först, så att en tjänst du gillar inte hinner stänga medan du funderar.</p></div>
+<div class="step"><b>2. Spara dina favoriter</b><p>Stjärnmarkera tjänsterna du gillar. Listan sparas på den här enheten, och du behöver inget konto.</p></div>
+<div class="step"><b>3. Ansök hos lärosätet</b><p>Varje knapp leder till den officiella annonsen, där kraven och ansökningsformuläret finns.</p></div>`
+  )}
 </section>
-<section class="filters" aria-label="Search and filters">
-<form method="get" action="/">
+<section class="filters" aria-label="${T("Search and filters", "Sök och filter")}">
+<form method="get" action="${L("/")}">
 <div>
-<label for="q">Search title or department</label>
-<input id="q" name="q" type="search" value="${esc(params.get("q") || "")}" placeholder="e.g. machine learning, chemistry, epidemiology">
+<label for="q">${T("Search title or department", "Sök på titel eller institution")}</label>
+<input id="q" name="q" type="search" value="${esc(params.get("q") || "")}" placeholder="${T("e.g. machine learning, chemistry, epidemiology", "t.ex. maskininlärning, kemi, epidemiologi")}">
 </div>
 <div>
-<label for="type">Position type</label>
+<label for="type">${T("Position type", "Typ av tjänst")}</label>
 <select id="type" name="type">
-<option value=""${type === "" ? " selected" : ""}>All position types</option>
-<option value="phd"${type === "phd" ? " selected" : ""}>PhD positions only</option>
-<option value="postdoc"${type === "postdoc" ? " selected" : ""}>Postdocs only</option>
-<option value="researcher"${type === "researcher" ? " selected" : ""}>Researcher roles only</option>
+<option value=""${sel(type === "")}>${T("All position types", "Alla typer av tjänster")}</option>
+<option value="phd"${sel(type === "phd")}>${T("PhD positions only", "Bara doktorandtjänster")}</option>
+<option value="postdoc"${sel(type === "postdoc")}>${T("Postdocs only", "Bara postdoktortjänster")}</option>
+<option value="researcher"${sel(type === "researcher")}>${T("Researcher roles only", "Bara forskartjänster")}</option>
 </select>
 </div>
 <div>
-<label for="field">Field</label>
-<select id="field" name="field"><option value="">All fields</option>${fieldOptions(fields, params.get("field") || "")}</select>
+<label for="field">${T("Field", "Ämnesområde")}</label>
+<select id="field" name="field"><option value="">${T("All fields", "Alla ämnesområden")}</option>${fieldOptions(fields, params.get("field") || "")}</select>
 </div>
 <div>
-<label for="uni">University</label>
-<select id="uni" name="uni"><option value="">All universities</option>${options(unis, params.get("uni") || "")}</select>
+<label for="uni">${T("University", "Lärosäte")}</label>
+<select id="uni" name="uni"><option value="">${T("All universities", "Alla lärosäten")}</option>${options(unis, params.get("uni") || "")}</select>
 </div>
 <div>
-<label for="city">City</label>
-<select id="city" name="city"><option value="">All cities</option>${options(cities, params.get("city") || "")}</select>
+<label for="city">${T("City", "Ort")}</label>
+<select id="city" name="city"><option value="">${T("All cities", "Alla orter")}</option>${options(cities, params.get("city") || "")}</select>
 </div>
 <div>
-<label for="sort">Sort by</label>
+<label for="sort">${T("Sort by", "Sortera")}</label>
 <select id="sort" name="sort">
-<option value="soonest"${params.get("sort") !== "latest" ? " selected" : ""}>Closing soonest</option>
-<option value="latest"${params.get("sort") === "latest" ? " selected" : ""}>Closing latest</option>
+<option value="soonest"${sel(params.get("sort") !== "latest")}>${T("Closing soonest", "Närmast sista ansökningsdag först")}</option>
+<option value="latest"${sel(params.get("sort") === "latest")}>${T("Closing latest", "Senast sista ansökningsdag först")}</option>
 </select>
 </div>
 <div class="row2" style="grid-column:1/-1">
-<button type="submit">Search</button>
-<a class="btn btn-ghost" href="/">Clear filters</a>
-<label class="saved-toggle" for="saved-only"><input id="saved-only" type="checkbox"> Show my saved only</label>
+<button type="submit">${T("Search", "Sök")}</button>
+<a class="btn btn-ghost" href="${L("/")}">${T("Clear filters", "Rensa filter")}</a>
+<label class="saved-toggle" for="saved-only"><input id="saved-only" type="checkbox"> ${T("Show my saved only", "Visa bara mina sparade")}</label>
 </div>
 </form>
 </section>
-<p class="results-meta" id="results-meta" aria-live="polite">${jobs.length} position${jobs.length === 1 ? "" : "s"} found · sorted by application deadline${truncated ? ` · showing the first ${MAX_ROWS}, so narrow the filters to see the rest` : ""}</p>
-<section aria-label="Open positions">
-${jobs.length ? jobs.map(jobCard).join("\n") : `<div class="job"><h2>No positions match those filters</h2><p class="meta">Try clearing the city or field filter. Swedish PhD deadlines are short, so a wider search usually finds more.</p><p><a class="btn" href="/">Show all open positions</a></p></div>`}
+<p class="results-meta" id="results-meta" aria-live="polite">${T(
+    `${jobs.length} position${jobs.length === 1 ? "" : "s"} found · sorted by application deadline${truncated ? ` · showing the first ${MAX_ROWS}, so narrow the filters to see the rest` : ""}`,
+    `${jobs.length} ${jobs.length === 1 ? "tjänst" : "tjänster"} · sorterade efter sista ansökningsdag${truncated ? ` · de första ${MAX_ROWS} visas, så begränsa filtren för att se resten` : ""}`
+  )}</p>
+<section aria-label="${T("Open positions", "Lediga tjänster")}">
+${jobs.length ? jobs.map(jobCard).join("\n") : T(
+    `<div class="job"><h2>No positions match those filters</h2><p class="meta">Try clearing the city or field filter. Swedish PhD deadlines are short, so a wider search usually finds more.</p><p><a class="btn" href="/">Show all open positions</a></p></div>`,
+    `<div class="job"><h2>Inga tjänster matchar filtren</h2><p class="meta">Prova att ta bort filtret för ort eller ämnesområde. Ansökningstiderna för svenska doktorandtjänster är korta, så en bredare sökning hittar oftast fler.</p><p><a class="btn" href="/sv">Visa alla lediga tjänster</a></p></div>`
+  )}
 </section>
 <section class="cta">
-<h2>Never miss a closing date</h2>
-<p>Email alerts aren't switched on yet. If you save what you're looking for now, you'll be among the first to get them when they start.</p>
-<a class="btn" href="/alerts">Save my preferences</a>
+<h2>${T("Never miss a closing date", "Missa aldrig en sista ansökningsdag")}</h2>
+<p>${T(
+    "Email alerts aren't switched on yet. If you save what you're looking for now, you'll be among the first to get them when they start.",
+    "E-postbevakningen är inte igång än. Om du sparar vad du letar efter nu blir du en av de första som får den när den startar."
+  )}</p>
+<a class="btn" href="${L("/alerts")}">${T("Save my preferences", "Spara mina önskemål")}</a>
 </section>
 ${supportBand()}`;
   return htmlPage(
-    "Open PhD, postdoc and researcher positions in Sweden",
-    "Open PhD (doctoral), postdoc and researcher positions at Swedish universities, sorted by application deadline, with a link to each official university posting.",
+    T("Open PhD, postdoc and researcher positions in Sweden", "Lediga doktorand-, postdoktor- och forskartjänster i Sverige"),
+    T(
+      "Open PhD (doctoral), postdoc and researcher positions at Swedish universities, sorted by application deadline, with a link to each official university posting.",
+      "Lediga doktorand-, postdoktor- och forskartjänster vid svenska lärosäten, sorterade efter sista ansökningsdag, med länk till varje officiell annons."
+    ),
     body,
     "board",
     200,
@@ -1091,7 +1288,7 @@ ${supportBand()}`;
         name: SITE,
         alternateName: FORMER_SITE_NAME,
         url: `${CANONICAL_BASE}/`,
-        inLanguage: "en",
+        inLanguage: ["en", "sv"],
         publisher: { "@id": `${CANONICAL_BASE}/#organization` },
         potentialAction: {
           "@type": "SearchAction",
@@ -1112,12 +1309,12 @@ ${supportBand()}`;
       {
         "@context": "https://schema.org",
         "@type": "ItemList",
-        name: "Open PhD, postdoc and researcher positions in Sweden",
+        name: T("Open PhD, postdoc and researcher positions in Sweden", "Lediga doktorand-, postdoktor- och forskartjänster i Sverige"),
         numberOfItems: jobs.length,
         itemListElement: jobs.slice(0, 20).map((j, i) => ({
           "@type": "ListItem",
           position: i + 1,
-          url: `${CANONICAL_BASE}/job/${j.slug}`,
+          url: `${CANONICAL_BASE}${L(`/job/${j.slug}`)}`,
         })),
       },
     ]
@@ -1128,9 +1325,12 @@ async function jobPage(env, slug) {
   const job = await env.DB.prepare(`SELECT * FROM jobs WHERE slug = ?`).bind(slug).first();
   if (!job) {
     return htmlPage(
-      "Position not found",
-      "That listing is no longer on the board.",
-      `<h1>Position not found</h1><p>It may have closed or been removed from the university's vacancy page.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+      T("Position not found", "Tjänsten finns inte"),
+      T("That listing is no longer on the board.", "Annonsen finns inte längre på listan."),
+      T(
+        `<h1>Position not found</h1><p>It may have closed or been removed from the university's vacancy page.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+        `<h1>Tjänsten finns inte</h1><p>Den kan ha stängt eller tagits bort från lärosätets sida med lediga jobb.</p><p><a class="btn" href="/sv">Se lediga tjänster</a></p>`
+      ),
       "board",
       404
     );
@@ -1143,40 +1343,57 @@ async function jobPage(env, slug) {
   const leftDays = daysLeft(job.deadline);
   const expired = leftDays < 0;
 
-  const typeLabel = TYPE_LONG[job.type] || "Research position";
+  const typeLabel = typeLong(job.type);
+  const uniHref = L(uniPath(job.university));
+  const tp = TYPE_PAGES[job.type] ? typePageText(job.type) : null;
   const rows = [
-    ["University", `<a href="${esc(uniPath(job.university))}">${esc(job.university)}</a>`],
-    ["Department", job.department || "Not stated"],
-    ["City", job.city || "Not stated"],
-    ["Field", job.field],
-    ...(FIXED_TERM.has(job.type) ? [["Employment", "Fixed-term"]] : []),
-    ["Application deadline", expired ? `${job.deadline} (closed)` : `${job.deadline} (${daysLeftText(leftDays)})`],
-    ...(job.reference_no ? [["Reference number", job.reference_no]] : []),
-    ["Listing source", `<a href="${esc(safeHref(job.source_url))}" target="_blank" rel="noopener">Official vacancy page ↗</a>`],
+    [T("University", "Lärosäte"), `<a href="${esc(uniHref)}">${esc(job.university)}</a>`],
+    [T("Department", "Institution"), job.department || T("Not stated", "Ej angivet")],
+    [T("City", "Ort"), job.city || T("Not stated", "Ej angivet")],
+    [T("Field", "Ämnesområde"), fieldLabel(job.field)],
+    ...(FIXED_TERM.has(job.type) ? [[T("Employment", "Anställning"), T("Fixed-term", "Tidsbegränsad")]] : []),
+    [
+      T("Application deadline", "Sista ansökningsdag"),
+      expired ? `${job.deadline} (${T("closed", "stängd")})` : `${job.deadline} (${daysLeftText(leftDays)})`,
+    ],
+    ...(job.reference_no ? [[T("Reference number", "Referensnummer"), job.reference_no]] : []),
+    [
+      T("Listing source", "Källa"),
+      `<a href="${esc(safeHref(job.source_url))}" target="_blank" rel="noopener">${T("Official vacancy page", "Officiell sida med lediga jobb")} ↗</a>`,
+    ],
   ]
     .map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${String(v).startsWith("<a") ? v : esc(v)}</td></tr>`)
     .join("");
 
   const body = `
-<p class="crumbs"><a href="/">Open positions</a> / <a href="${esc(uniPath(job.university))}">${esc(job.university)}</a> / ${esc(job.city)}</p>
+<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${esc(uniHref)}">${esc(job.university)}</a> / ${esc(job.city)}</p>
 <div class="detail">
-<div class="job-top">${typeBadge(job.type)}${deadlineBadge(job.deadline)}<span class="badge">${esc(job.field)}</span></div>
+<div class="job-top">${typeBadge(job.type)}${deadlineBadge(job.deadline)}<span class="badge">${esc(fieldLabel(job.field))}</span></div>
 <h1>${esc(job.title)}</h1>
 <table class="meta-table">${rows}</table>
 <div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
 ${expired
-    ? `<span class="badge badge-closed" style="font-size:14px;padding:8px 14px">The deadline for this position has passed, and applications are closed.</span>`
-    : `<a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">Apply on the official posting ↗</a>
-<button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">☆ Save</button>`}
+    ? `<span class="badge badge-closed" style="font-size:14px;padding:8px 14px">${T("The deadline for this position has passed, and applications are closed.", "Sista ansökningsdag har passerat, och det går inte längre att söka.")}</span>`
+    : `<a class="btn" href="${esc(safeHref(job.apply_url))}" target="_blank" rel="noopener">${T("Apply on the official posting", "Ansök via den officiella annonsen")} ↗</a>
+<button type="button" class="save-btn" data-slug="${esc(job.slug)}" aria-pressed="false">${T("☆ Save", "☆ Spara")}</button>`}
 </div>
-${expired ? "" : `<div class="notice">This board only links to the official advert. The university sets the requirements, eligibility (for postdocs, often a PhD awarded within the last few years), start date and salary, and the official posting states them. Read it in full before you apply, and use its application form rather than email.</div>`}
-<p class="support-line">If this board helped, you can <a href="${esc(coffeeHref())}"${donateUrl ? ' target="_blank" rel="noopener"' : ""}>buy us a coffee</a> to help pay for the servers as we add Denmark, Norway and Finland.</p>
-<p><a href="${esc(uniPath(job.university))}">See all open positions at ${esc(job.university)}</a>${TYPE_PAGES[job.type] ? ` · <a href="${TYPE_PAGES[job.type].path}">All open ${TYPE_PAGES[job.type].noun[1]} in Sweden</a>` : ""}</p>
+${expired ? "" : `<div class="notice">${T(
+    "This board only links to the official advert. The university sets the requirements, eligibility (for postdocs, often a PhD awarded within the last few years), start date and salary, and the official posting states them. Read it in full before you apply, and use its application form rather than email.",
+    "Listan länkar bara till den officiella annonsen. Lärosätet bestämmer krav, behörighet (för postdoktorer ofta en doktorsexamen från de senaste åren), startdatum och lön, och allt det står i den officiella annonsen. Läs hela annonsen innan du ansöker, och använd ansökningsformuläret i stället för e-post."
+  )}</div>`}
+<p class="support-line">${T("If this board helped, you can", "Om listan har hjälpt dig kan du")} <a href="${esc(coffeeHref())}"${donateUrl ? ' target="_blank" rel="noopener"' : ""}>${T("buy us a coffee", "bjuda oss på en kaffe")}</a> ${T(
+    "to help pay for the servers as we add Denmark, Norway and Finland.",
+    "och hjälpa till att betala servrarna när vi lägger till Danmark, Norge och Finland."
+  )}</p>
+<p><a href="${esc(uniHref)}">${T("See all open positions at", "Se alla lediga tjänster vid")} ${esc(job.university)}</a>${tp ? ` · <a href="${tp.path}">${T(`All open ${tp.noun[1]} in Sweden`, `Alla lediga ${tp.noun[1]} i Sverige`)}</a>` : ""}</p>
 </div>
-${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
+${similar.length ? `<section><h2>${T("Similar open positions", "Liknande lediga tjänster")}</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
   return htmlPage(
     `${job.title}, ${job.university}`,
-    `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
+    T(
+      `${typeLabel} at ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Application deadline ${job.deadline}. Apply on the official posting.`,
+      `${typeLabel} vid ${job.university}${job.department ? `, ${job.department}` : ""} (${job.city}). Sista ansökningsdag ${job.deadline}. Ansök via den officiella annonsen.`
+    ),
     body,
     "board",
     200,
@@ -1184,9 +1401,9 @@ ${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCar
     [
       jobPostingLd(job, UNI_BY_NAME.get(job.university)?.website || null),
       breadcrumbLd([
-        { name: "Open positions", url: `${CANONICAL_BASE}/` },
-        { name: job.university, url: `${CANONICAL_BASE}${uniPath(job.university)}` },
-        { name: job.title, url: `${CANONICAL_BASE}/job/${job.slug}` },
+        { name: T("Open positions", "Lediga tjänster"), url: `${CANONICAL_BASE}${L("/")}` },
+        { name: job.university, url: `${CANONICAL_BASE}${uniHref}` },
+        { name: job.title, url: `${CANONICAL_BASE}${L(`/job/${job.slug}`)}` },
       ]),
     ],
     "article"
@@ -1212,36 +1429,49 @@ async function universitiesPage(env) {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([uni, v]) => {
       const total = v.phd + v.postdoc + v.researcher;
+      const href = L(uniPath(uni));
+      const cities = esc([...v.cities].join(", "));
       return `<article class="uni-card">
-<h2><a href="${esc(uniPath(uni))}">${esc(uni)}</a></h2>
-<p>${total ? `${total} open: ${v.phd} PhD · ${v.postdoc} postdoc · ${v.researcher} researcher<br>Cities: ${esc([...v.cities].join(", "))}` : "Nothing open today. We check every morning."}</p>
-<p>${total ? `<a class="btn" href="${esc(uniPath(uni))}">See positions here</a>` : ""}
-<a href="${esc(vacanciesByUni.get(uni) || "/universities")}" target="_blank" rel="noopener">Official vacancies ↗</a></p>
+<h2><a href="${esc(href)}">${esc(uni)}</a></h2>
+<p>${total
+        ? T(
+            `${total} open: ${v.phd} PhD · ${v.postdoc} postdoc · ${v.researcher} researcher<br>Cities: ${cities}`,
+            `${total} ${total === 1 ? "ledig" : "lediga"}: ${v.phd} doktorand · ${v.postdoc} postdoktor · ${v.researcher} forskare<br>Orter: ${cities}`
+          )
+        : T("Nothing open today. We check every morning.", "Inget ledigt i dag. Vi kollar varje morgon.")}</p>
+<p>${total ? `<a class="btn" href="${esc(href)}">${T("See positions here", "Se tjänsterna här")}</a>` : ""}
+<a href="${esc(vacanciesByUni.get(uni) || L("/universities"))}" target="_blank" rel="noopener">${T("Official vacancies", "Officiella lediga jobb")} ↗</a></p>
 </article>`;
     })
     .join("\n");
 
   const body = `
-<h1 class="page-title">Universities on this board</h1>
-<p style="color:var(--muted);max-width:760px">Every day we read the official vacancy pages of these ${byUni.size} universities and keep only the PhD (doctoral), postdoc and researcher listings. Other Swedish universities use recruitment systems we can't read yet, and we add them once we have checked their feeds. Denmark, Norway and Finland are next, and you can <a href="/support">help fund that</a>.</p>
-<div class="uni-grid">${cards || `<p>No open positions right now. The board refreshes every morning, so check back tomorrow.</p>`}</div>`;
+<h1 class="page-title">${T("Universities on this board", "Lärosäten på listan")}</h1>
+<p style="color:var(--muted);max-width:760px">${T(
+    `Every day we read the official vacancy pages of these ${byUni.size} universities and keep only the PhD (doctoral), postdoc and researcher listings. Other Swedish universities use recruitment systems we can't read yet, and we add them once we have checked their feeds. Denmark, Norway and Finland are next, and you can <a href="/support">help fund that</a>.`,
+    `Varje dag läser vi de officiella sidorna med lediga jobb vid dessa ${byUni.size} lärosäten och behåller bara doktorand-, postdoktor- och forskartjänsterna. Andra svenska lärosäten använder rekryteringssystem som vi inte kan läsa än, och vi lägger till dem när vi har gått igenom deras flöden. Danmark, Norge och Finland står på tur, och du kan <a href="/sv/support">hjälpa till att finansiera det</a>.`
+  )}</p>
+<div class="uni-grid">${cards || `<p>${T("No open positions right now. The board refreshes every morning, so check back tomorrow.", "Inga lediga tjänster just nu. Listan uppdateras varje morgon, så titta in igen i morgon.")}</p>`}</div>`;
   const uniItems = [...byUni.entries()]
     .filter(([, v]) => v.phd + v.postdoc + v.researcher > 0)
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${uniPath(uni)}` }));
+    .map(([uni], i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${L(uniPath(uni))}` }));
   return htmlPage(
-    "Universities",
-    "Swedish universities whose official PhD, postdoc and researcher vacancies are aggregated on this board.",
+    T("Universities", "Lärosäten"),
+    T(
+      "Swedish universities whose official PhD, postdoc and researcher vacancies are aggregated on this board.",
+      "Svenska lärosäten vars officiella doktorand-, postdoktor- och forskartjänster samlas på den här listan."
+    ),
     body,
     "universities",
     200,
     "/universities",
-    [{ "@context": "https://schema.org", "@type": "ItemList", name: `Swedish universities on ${SITE}`, itemListElement: uniItems }]
+    [{ "@context": "https://schema.org", "@type": "ItemList", name: T(`Swedish universities on ${SITE}`, `Svenska lärosäten på ${SITE}`), itemListElement: uniItems }]
   );
 }
 
 async function typePage(env, type) {
-  const t = TYPE_PAGES[type];
+  const t = typePageText(type);
   const [{ rows: jobs }, { results: counts }] = await Promise.all([
     queryJobs(env, new URLSearchParams({ type })),
     env.DB.prepare(`SELECT university, COUNT(*) AS n FROM jobs WHERE deadline >= ? AND type = ? GROUP BY university`)
@@ -1252,51 +1482,65 @@ async function typePage(env, type) {
   const total = perUni.reduce((sum, r) => sum + r.n, 0);
   const today = todayStr();
   const status = total
-    ? `${total === 1 ? `There is 1 open ${t.noun[0]}` : `There are ${total} open ${t.noun[1]}`} at ${perUni.length} ${perUni.length === 1 ? "university" : "universities"} on ${today}, sorted by closing date. Each listing links to the official advert, where you apply. We refresh the list every morning.`
-    : `There are no open ${t.noun[1]} on the board today. We check every morning, so new ones show up here within a day of being published.`;
-  const others = Object.entries(TYPE_PAGES)
-    .filter(([key]) => key !== type)
-    .map(([, o]) => `<a href="${o.path}">${o.nav}</a>`);
+    ? T(
+        `${total === 1 ? `There is 1 open ${t.noun[0]}` : `There are ${total} open ${t.noun[1]}`} at ${perUni.length} ${perUni.length === 1 ? "university" : "universities"} on ${today}, sorted by closing date. Each listing links to the official advert, where you apply. We refresh the list every morning.`,
+        `${total === 1 ? `Det finns 1 ledig ${t.noun[0]}` : `Det finns ${total} lediga ${t.noun[1]}`} vid ${perUni.length} ${perUni.length === 1 ? "lärosäte" : "lärosäten"} den ${today}, sorterade efter sista ansökningsdag. Varje annons länkar till den officiella annonsen, där du ansöker. Vi uppdaterar listan varje morgon.`
+      )
+    : T(
+        `There are no open ${t.noun[1]} on the board today. We check every morning, so new ones show up here within a day of being published.`,
+        `Det finns inga lediga ${t.noun[1]} på listan i dag. Vi kollar varje morgon, så nya tjänster dyker upp här inom ett dygn efter att de publicerats.`
+      );
+  const others = Object.keys(TYPE_PAGES)
+    .filter((key) => key !== type)
+    .map((key) => typePageText(key))
+    .map((o) => `<a href="${o.path}">${o.nav}</a>`);
   const uniList = perUni
-    .map((r) => `<li><a href="${esc(uniPath(r.university))}">${esc(r.university)}</a> (${r.n})</li>`)
+    .map((r) => `<li><a href="${esc(L(uniPath(r.university)))}">${esc(r.university)}</a> (${r.n})</li>`)
     .join("");
   const body = `
-<p class="crumbs"><a href="/">Open positions</a> / ${esc(t.nav)}</p>
+<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / ${esc(t.nav)}</p>
 <h1 class="page-title">${esc(t.title)}</h1>
 <p style="color:var(--muted);max-width:760px">${esc(t.about)}</p>
 <p style="color:var(--muted);max-width:760px">${esc(status)}</p>
-<p>${others.join(" · ")} · <a href="/universities">Universities</a> · <a href="/about">How to apply</a></p>
+<p>${others.join(" · ")} · <a href="${L("/universities")}">${T("Universities", "Lärosäten")}</a> · <a href="${L("/about")}">${T("How to apply", "Så söker du")}</a></p>
 ${total ? `<section aria-label="${esc(t.title)}">
 ${jobs.map(jobCard).join("\n")}
 </section>
 <div class="job" style="margin-top:18px">
-<h2>${esc(t.nav)} by university</h2>
+<h2>${esc(t.nav)} ${T("by university", "per lärosäte")}</h2>
 <ul class="uni-links">${uniList}</ul>
 </div>` : ""}`;
   return htmlPage(
     t.title,
     total
-      ? `${total} open ${t.noun[1]} at Swedish universities, sorted by application deadline, with links to the official postings. Updated every morning.`
-      : `${t.title}: open vacancies at Swedish universities, checked every morning against the official vacancy pages.`,
+      ? T(
+          `${total} open ${t.noun[1]} at Swedish universities, sorted by application deadline, with links to the official postings. Updated every morning.`,
+          `${total} ${total === 1 ? `ledig ${t.noun[0]}` : `lediga ${t.noun[1]}`} vid svenska lärosäten, sorterade efter sista ansökningsdag, med länkar till de officiella annonserna. Uppdateras varje morgon.`
+        )
+      : T(
+          `${t.title}: open vacancies at Swedish universities, checked every morning against the official vacancy pages.`,
+          `${t.title}: lediga tjänster vid svenska lärosäten, kontrollerade varje morgon mot de officiella sidorna med lediga jobb.`
+        ),
     body,
     "board",
     200,
-    t.path,
+    TYPE_PAGES[type].path,
     [
       {
         "@context": "https://schema.org",
         "@type": "CollectionPage",
         name: t.title,
         url: `${CANONICAL_BASE}${t.path}`,
+        inLanguage: T("en", "sv"),
         isPartOf: { "@id": `${CANONICAL_BASE}/#website` },
         mainEntity: {
           "@type": "ItemList",
           numberOfItems: total,
-          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/job/${j.slug}` })),
+          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${L(`/job/${j.slug}`)}` })),
         },
       },
       breadcrumbLd([
-        { name: "Open positions", url: `${CANONICAL_BASE}/` },
+        { name: T("Open positions", "Lediga tjänster"), url: `${CANONICAL_BASE}${L("/")}` },
         { name: t.nav, url: `${CANONICAL_BASE}${t.path}` },
       ]),
     ],
@@ -1307,10 +1551,16 @@ ${jobs.map(jobCard).join("\n")}
 
 function systemSentence(s) {
   const uni = s.university;
-  if (s.kind === "varbi" || s.kind === "varbi-api") return `${uni} advertises its vacancies in Varbi, and you apply there through the official posting.`;
-  if (s.kind === "reachmee" || ["gu", "chalmers", "mau"].includes(s.key)) return `${uni} advertises its vacancies in ReachMee, and you apply there through the official posting.`;
-  if (s.kind === "jobtech") return `We read ${uni}'s vacancies from Platsbanken, the job board of the Swedish Public Employment Service. Each listing links to the university's own advert, where you apply.`;
-  return `${uni} advertises its vacancies on its own website, and you apply there through the official posting.`;
+  if (s.kind === "varbi" || s.kind === "varbi-api")
+    return T(`${uni} advertises its vacancies in Varbi, and you apply there through the official posting.`, `${uni} annonserar sina lediga tjänster i Varbi, och du ansöker där via den officiella annonsen.`);
+  if (s.kind === "reachmee" || ["gu", "chalmers", "mau"].includes(s.key))
+    return T(`${uni} advertises its vacancies in ReachMee, and you apply there through the official posting.`, `${uni} annonserar sina lediga tjänster i ReachMee, och du ansöker där via den officiella annonsen.`);
+  if (s.kind === "jobtech")
+    return T(
+      `We read ${uni}'s vacancies from Platsbanken, the job board of the Swedish Public Employment Service. Each listing links to the university's own advert, where you apply.`,
+      `Vi läser de lediga tjänsterna vid ${uni} från Platsbanken, Arbetsförmedlingens jobbsajt. Varje annons länkar till lärosätets egen annons, där du ansöker.`
+    );
+  return T(`${uni} advertises its vacancies on its own website, and you apply there through the official posting.`, `${uni} annonserar sina lediga tjänster på sin egen webbplats, och du ansöker där via den officiella annonsen.`);
 }
 
 async function universityPage(env, slug) {
@@ -1334,36 +1584,49 @@ async function universityPage(env, slug) {
     ...new Set(jobs.flatMap((j) => (j.city || "").split(/\s*(?:,|\/|\boch\b|\band\b)\s*/)).map((c) => c.trim()).filter(Boolean)),
   ];
   const today = todayStr();
-  const title = `PhD, postdoc and researcher positions at ${uni.name}`;
+  const title = T(`PhD, postdoc and researcher positions at ${uni.name}`, `Doktorand-, postdoktor- och forskartjänster vid ${uni.name}`);
+  const where = cities.length ? T(`, in ${joinAnd(cities)}`, `, i ${joinAnd(cities)}`) : "";
   const intro = total
-    ? `${total === 1 ? "There is 1 open position" : `There are ${total} open positions`} at ${uni.name} on ${today}: ${mine.phd} PhD, ${mine.postdoc} postdoc and ${mine.researcher} researcher${cities.length ? `, in ${joinAnd(cities)}` : ""}. ${systemSentence(uni.source)} We refresh the list every morning and sort it by closing date.`
-    : `${uni.name} has no open PhD, postdoc or researcher positions on this board today. We check every morning, so a new position shows up here within a day of being published. ${systemSentence(uni.source)}`;
+    ? T(
+        `${total === 1 ? "There is 1 open position" : `There are ${total} open positions`} at ${uni.name} on ${today}: ${mine.phd} PhD, ${mine.postdoc} postdoc and ${mine.researcher} researcher${where}. ${systemSentence(uni.source)} We refresh the list every morning and sort it by closing date.`,
+        `${total === 1 ? "Det finns 1 ledig tjänst" : `Det finns ${total} lediga tjänster`} vid ${uni.name} den ${today}: ${mine.phd} doktorand, ${mine.postdoc} postdoktor och ${mine.researcher} forskare${where}. ${systemSentence(uni.source)} Vi uppdaterar listan varje morgon och sorterar den efter sista ansökningsdag.`
+      )
+    : T(
+        `${uni.name} has no open PhD, postdoc or researcher positions on this board today. We check every morning, so a new position shows up here within a day of being published. ${systemSentence(uni.source)}`,
+        `${uni.name} har inga lediga doktorand-, postdoktor- eller forskartjänster på listan i dag. Vi kollar varje morgon, så en ny tjänst dyker upp här inom ett dygn efter att den publicerats. ${systemSentence(uni.source)}`
+      );
   const others = UNIVERSITIES.filter((u) => u.slug !== uni.slug)
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((u) => {
       const c = byUni.get(u.name);
       const n = c.phd + c.postdoc + c.researcher;
-      return `<li><a href="/universities/${esc(u.slug)}">${esc(u.name)}</a> (${n ? `${n} open` : "nothing open"})</li>`;
+      return `<li><a href="${L(`/universities/${esc(u.slug)}`)}">${esc(u.name)}</a> (${n ? T(`${n} open`, `${n} ${n === 1 ? "ledig" : "lediga"}`) : T("nothing open", "inget ledigt")})</li>`;
     })
     .join("");
   const body = `
-<p class="crumbs"><a href="/">Open positions</a> / <a href="/universities">Universities</a> / ${esc(uni.name)}</p>
+<p class="crumbs"><a href="${L("/")}">${T("Open positions", "Lediga tjänster")}</a> / <a href="${L("/universities")}">${T("Universities", "Lärosäten")}</a> / ${esc(uni.name)}</p>
 <h1 class="page-title">${esc(title)}</h1>
 <p style="color:var(--muted);max-width:760px">${esc(intro)}</p>
-<p><a href="${esc(uni.source.vacanciesUrl)}" target="_blank" rel="noopener">Official vacancies at ${esc(uni.name)} ↗</a>${uni.website ? ` · <a href="${esc(uni.website)}" target="_blank" rel="noopener">University website ↗</a>` : ""} · <a href="/about">How to apply</a></p>
-${total ? `<section aria-label="Open positions at ${esc(uni.name)}">
+<p><a href="${esc(uni.source.vacanciesUrl)}" target="_blank" rel="noopener">${T("Official vacancies at", "Lediga jobb vid")} ${esc(uni.name)} ↗</a>${uni.website ? ` · <a href="${esc(uni.website)}" target="_blank" rel="noopener">${T("University website", "Lärosätets webbplats")} ↗</a>` : ""} · <a href="${L("/about")}">${T("How to apply", "Så söker du")}</a></p>
+${total ? `<section aria-label="${T("Open positions at", "Lediga tjänster vid")} ${esc(uni.name)}">
 ${jobs.map(jobCard).join("\n")}
 </section>` : ""}
 <div class="job" style="margin-top:18px">
-<h2>Other universities on this board</h2>
+<h2>${T("Other universities on this board", "Andra lärosäten på listan")}</h2>
 <ul class="uni-links">${others}</ul>
 </div>`;
   const path = `/universities/${uni.slug}`;
   return htmlPage(
     title,
     total
-      ? `${total} open PhD, postdoc and researcher position${total === 1 ? "" : "s"} at ${uni.name}, sorted by application deadline, with links to the official postings. Updated every morning.`
-      : `PhD, postdoc and researcher vacancies at ${uni.name}, checked every morning against the university's official vacancy page.`,
+      ? T(
+          `${total} open PhD, postdoc and researcher position${total === 1 ? "" : "s"} at ${uni.name}, sorted by application deadline, with links to the official postings. Updated every morning.`,
+          `${total} ${total === 1 ? "ledig tjänst" : "lediga tjänster"} som doktorand, postdoktor eller forskare vid ${uni.name}, sorterade efter sista ansökningsdag, med länkar till de officiella annonserna. Uppdateras varje morgon.`
+        )
+      : T(
+          `PhD, postdoc and researcher vacancies at ${uni.name}, checked every morning against the university's official vacancy page.`,
+          `Doktorand-, postdoktor- och forskartjänster vid ${uni.name}, kontrollerade varje morgon mot lärosätets officiella sida med lediga jobb.`
+        ),
     body,
     "universities",
     200,
@@ -1373,19 +1636,20 @@ ${jobs.map(jobCard).join("\n")}
         "@context": "https://schema.org",
         "@type": "CollectionPage",
         name: title,
-        url: `${CANONICAL_BASE}${path}`,
+        url: `${CANONICAL_BASE}${L(path)}`,
+        inLanguage: T("en", "sv"),
         isPartOf: { "@id": `${CANONICAL_BASE}/#website` },
         about: { "@type": "CollegeOrUniversity", name: uni.name, ...(uni.website ? { url: uni.website } : {}) },
         mainEntity: {
           "@type": "ItemList",
           numberOfItems: total,
-          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/job/${j.slug}` })),
+          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}${L(`/job/${j.slug}`)}` })),
         },
       },
       breadcrumbLd([
-        { name: "Open positions", url: `${CANONICAL_BASE}/` },
-        { name: "Universities", url: `${CANONICAL_BASE}/universities` },
-        { name: uni.name, url: `${CANONICAL_BASE}${path}` },
+        { name: T("Open positions", "Lediga tjänster"), url: `${CANONICAL_BASE}${L("/")}` },
+        { name: T("Universities", "Lärosäten"), url: `${CANONICAL_BASE}${L("/universities")}` },
+        { name: uni.name, url: `${CANONICAL_BASE}${L(path)}` },
       ]),
     ],
     "website",
@@ -1395,17 +1659,20 @@ ${jobs.map(jobCard).join("\n")}
 
 function notFoundPage() {
   return htmlPage(
-    "Not found",
-    "That page does not exist on this board.",
-    `<h1>Not found</h1><p>The page you asked for is not on this board.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+    T("Not found", "Sidan finns inte"),
+    T("That page does not exist on this board.", "Sidan finns inte på den här listan."),
+    T(
+      `<h1>Not found</h1><p>The page you asked for is not on this board.</p><p><a class="btn" href="/">Browse open positions</a></p>`,
+      `<h1>Sidan finns inte</h1><p>Sidan du letade efter finns inte på den här listan.</p><p><a class="btn" href="/sv">Se lediga tjänster</a></p>`
+    ),
     "",
     404
   );
 }
 
 function aboutPage() {
-  const body = `
-<h1 class="page-title">How to apply for a PhD, postdoc or researcher role in Sweden</h1>
+  const guide = T(
+    `<h1 class="page-title">How to apply for a PhD, postdoc or researcher role in Sweden</h1>
 <div class="job">
 <h2>PhD positions are jobs</h2>
 <p>A Swedish doctoral position is a salaried job, usually four years full-time, combining research, doctoral courses and often some teaching or departmental duties. You are admitted to a doctoral programme <em>and</em> employed by the department, and the advert covers both. Deadlines in the advert are hard deadlines.</p>
@@ -1417,47 +1684,90 @@ function aboutPage() {
 <p>You apply in the university's own recruitment system (most use Varbi) via the official posting linked from every listing here. Typical documents: CV, a short cover or personal letter explaining your fit, degree certificates and transcripts, and sometimes references or a publication list. Follow the list in the advert exactly, because it takes precedence over this summary.</p>
 <h2>Before you apply</h2>
 <p>Confirm the deadline in the official posting (postings can close early), check whether Swedish is required for the role, and note the contact person named in the advert if you have a question. This board never charges fees and never collects applications.</p>
-</div>
+</div>`,
+    `<h1 class="page-title">Så söker du en doktorand-, postdoktor- eller forskartjänst i Sverige</h1>
 <div class="job">
-<h2>Sources refreshed daily</h2>
+<h2>En doktorandtjänst är ett jobb</h2>
+<p>En svensk doktorandtjänst är en anställning med lön, oftast på fyra år heltid, där forskning och doktorandkurser kombineras med en del undervisning eller institutionsarbete. Du blir antagen till forskarutbildningen <em>och</em> anställd av institutionen, och annonsen gäller båda. Sista ansökningsdagen i annonsen gäller utan undantag.</p>
+<h2>En postdoktor är en tidsbegränsad forskningsanställning</h2>
+<p>En postdoktor är en tidsbegränsad forskningsanställning på heltid, ofta på två till tre år. Det krävs en doktorsexamen, och många annonser kräver dessutom att den är avlagd inom ungefär de senaste tre åren och vid ett annat lärosäte än det som anställer. Kontrollera alltid tidsgränsen i den aktuella annonsen.</p>
+<h2>Forskartjänster</h2>
+<p>Lärosätena anställer också forskare, bland annat biträdande forskare, forskare och seniora forskare, samt forskningsassistenter, research fellows och staff scientists. De här tjänsterna är oftast tidsbegränsade och finansieras av ett forskningsprojekt. En tjänst som forskningsassistent kräver oftast ingen doktorsexamen och kan vara ett bra steg mot en doktorandtjänst, medan forskartjänster oftast kräver en. Annonsen anger kraven.</p>
+<h2>Vart ansökan går</h2>
+<p>Du ansöker i lärosätets eget rekryteringssystem (de flesta använder Varbi) via den officiella annonsen som varje tjänst här länkar till. Vanliga dokument är CV, ett kort personligt brev om varför du passar, examensbevis och betygsutdrag, och ibland referenser eller en publikationslista. Följ listan i annonsen noga, eftersom den gäller före den här sammanfattningen.</p>
+<h2>Innan du ansöker</h2>
+<p>Kontrollera sista ansökningsdagen i den officiella annonsen (annonser kan stänga tidigare), se efter om tjänsten kräver svenska och notera kontaktpersonen i annonsen om du har frågor. Listan tar aldrig ut avgifter och tar aldrig emot ansökningar.</p>
+</div>`
+  );
+  const body = `
+${guide}
+<div class="job">
+<h2>${T("Sources refreshed daily", "Källor som uppdateras varje dag")}</h2>
 <ul>
-${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="noopener">${esc(s.university)} vacancies ↗</a></li>`).join("")}
+${SOURCES.map((s) => `<li><a href="${esc(s.vacanciesUrl)}" target="_blank" rel="noopener">${T(`${esc(s.university)} vacancies`, `Lediga jobb vid ${esc(s.university)}`)} ↗</a></li>`).join("")}
 </ul>
 </div>
 <div class="job">
-<h2>Frequently asked questions</h2>
-${FAQS.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("\n")}
+<h2>${T("Frequently asked questions", "Vanliga frågor")}</h2>
+${faqs().map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("\n")}
 </div>`;
-  return htmlPage("How to apply", "How PhD (doctoral), postdoc and researcher hiring works at Swedish universities, where applications go, and answers to common questions.", body, "about", 200, "/about", [faqLd()]);
+  return htmlPage(
+    T("How to apply", "Så söker du"),
+    T(
+      "How PhD (doctoral), postdoc and researcher hiring works at Swedish universities, where applications go, and answers to common questions.",
+      "Så går rekryteringen till för doktorand-, postdoktor- och forskartjänster vid svenska lärosäten, vart ansökan går och svar på vanliga frågor."
+    ),
+    body,
+    "about",
+    200,
+    "/about",
+    [faqLd()]
+  );
 }
 
 function alertsPage(params) {
   const ok = params.get("ok") === "1";
   const err = params.get("e") || "";
   const body = `
-<h1 class="page-title">Save your alert preferences</h1>
-<p style="color:var(--muted);max-width:700px">Tell us what you are looking for and we will store it in this board's database. Email alerts aren't switched on yet. When they start, the people on this list hear first.</p>
-${ok ? `<div class="notice" role="status">Saved, thank you. Your preferences are stored. Email alerts aren't live yet, so we won't send anything until they are.</div>` : ""}
-${err === "invalid" ? `<div class="notice" role="alert">That email address did not look valid. Please check it and try again.</div>` : ""}
-${err === "rate" ? `<div class="notice" role="alert">This address has saved preferences several times today. Please wait a day before adding more.</div>` : ""}
-<form class="alert-form" method="post" action="/alerts">
-<label for="email">Email address</label>
-<input id="email" name="email" type="email" required autocomplete="email" placeholder="you@example.org">
-<label for="type_pref">Position type</label>
+<h1 class="page-title">${T("Save your alert preferences", "Spara dina önskemål för bevakning")}</h1>
+<p style="color:var(--muted);max-width:700px">${T(
+    "Tell us what you are looking for and we will store it in this board's database. Email alerts aren't switched on yet. When they start, the people on this list hear first.",
+    "Berätta vad du letar efter så sparar vi det i listans databas. E-postbevakningen är inte igång än. När den startar får de som står på listan veta det först."
+  )}</p>
+${ok ? `<div class="notice" role="status">${T(
+    "Saved, thank you. Your preferences are stored. Email alerts aren't live yet, so we won't send anything until they are.",
+    "Sparat, tack. Dina önskemål är sparade. E-postbevakningen är inte igång än, så vi skickar inget förrän den är det."
+  )}</div>` : ""}
+${err === "invalid" ? `<div class="notice" role="alert">${T("That email address did not look valid. Please check it and try again.", "E-postadressen verkar inte stämma. Kontrollera den och försök igen.")}</div>` : ""}
+${err === "rate" ? `<div class="notice" role="alert">${T("This address has saved preferences several times today. Please wait a day before adding more.", "Den här adressen har redan sparat önskemål flera gånger i dag. Vänta ett dygn innan du lägger till fler.")}</div>` : ""}
+<form class="alert-form" method="post" action="${L("/alerts")}">
+<label for="email">${T("Email address", "E-postadress")}</label>
+<input id="email" name="email" type="email" required autocomplete="email" placeholder="${T("you@example.org", "du@example.org")}">
+<label for="type_pref">${T("Position type", "Typ av tjänst")}</label>
 <select id="type_pref" name="type_pref">
-<option value="all">All position types</option>
-<option value="phd">PhD positions only</option>
-<option value="postdoc">Postdocs only</option>
-<option value="researcher">Researcher roles only</option>
+<option value="all">${T("All position types", "Alla typer av tjänster")}</option>
+<option value="phd">${T("PhD positions only", "Bara doktorandtjänster")}</option>
+<option value="postdoc">${T("Postdocs only", "Bara postdoktortjänster")}</option>
+<option value="researcher">${T("Researcher roles only", "Bara forskartjänster")}</option>
 </select>
-<label for="field_pref">Field of interest (optional)</label>
-<input id="field_pref" name="field_pref" type="text" placeholder="e.g. machine learning, marine ecology">
-<label for="city_pref">Preferred city or university (optional)</label>
-<input id="city_pref" name="city_pref" type="text" placeholder="e.g. Uppsala, Lund, Stockholm">
-<div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
-<button type="submit">Save my preferences</button>
+<label for="field_pref">${T("Field of interest (optional)", "Ämnesområde (valfritt)")}</label>
+<input id="field_pref" name="field_pref" type="text" placeholder="${T("e.g. machine learning, marine ecology", "t.ex. maskininlärning, marin ekologi")}">
+<label for="city_pref">${T("Preferred city or university (optional)", "Ort eller lärosäte du föredrar (valfritt)")}</label>
+<input id="city_pref" name="city_pref" type="text" placeholder="${T("e.g. Uppsala, Lund, Stockholm", "t.ex. Uppsala, Lund, Stockholm")}">
+<div class="hp" aria-hidden="true"><label>${T("Leave this field empty", "Lämna fältet tomt")}<input name="website" tabindex="-1" autocomplete="off"></label></div>
+<button type="submit">${T("Save my preferences", "Spara mina önskemål")}</button>
 </form>`;
-  return htmlPage("Alerts", "Save your PhD, postdoc and researcher alert preferences for Swedish universities.", body, "alerts", 200, "/alerts", null, "website", { noindex: true });
+  return htmlPage(
+    T("Alerts", "Bevakning"),
+    T("Save your PhD, postdoc and researcher alert preferences for Swedish universities.", "Spara dina önskemål för bevakning av doktorand-, postdoktor- och forskartjänster vid svenska lärosäten."),
+    body,
+    "alerts",
+    200,
+    "/alerts",
+    null,
+    "website",
+    { noindex: true }
+  );
 }
 
 async function handleAlertPost(request, env) {
@@ -1471,7 +1781,7 @@ async function handleAlertPost(request, env) {
   if (honeypot === null || String(honeypot)) {
     // Missing or filled honeypot: same success answer as a real signup, store
     // nothing. A real browser always submits the (empty) honeypot field.
-    return Response.redirect(`${base}/alerts?ok=1`, 303);
+    return Response.redirect(`${base}${L("/alerts")}?ok=1`, 303);
   }
   const origin = request.headers.get("origin");
   if (origin) {
@@ -1485,12 +1795,12 @@ async function handleAlertPost(request, env) {
     let originHost = null;
     try { originHost = new URL(origin).host; } catch { originHost = null; }
     if (!originHost || !allowedHosts.has(originHost)) {
-      return Response.redirect(`${base}/alerts?e=invalid`, 303);
+      return Response.redirect(`${base}${L("/alerts")}?e=invalid`, 303);
     }
   }
   const email = String(form.get("email") || "").trim().toLowerCase();
   if (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-    return Response.redirect(`${base}/alerts?e=invalid`, 303);
+    return Response.redirect(`${base}${L("/alerts")}?e=invalid`, 303);
   }
   const typePrefRaw = String(form.get("type_pref") || "all");
   const typePref = Object.hasOwn(TYPE_LABEL, typePrefRaw) ? typePrefRaw : "all";
@@ -1502,30 +1812,52 @@ async function handleAlertPost(request, env) {
     `SELECT COUNT(*) AS n FROM alerts WHERE email = ? AND created_at > ?`
   ).bind(email, cutoff).first();
   if ((recent?.n ?? 0) >= 3) {
-    return Response.redirect(`${base}/alerts?e=rate`, 303);
+    return Response.redirect(`${base}${L("/alerts")}?e=rate`, 303);
   }
   const globalRecent = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM alerts WHERE created_at > ?`
   ).bind(cutoff).first();
   if ((globalRecent?.n ?? 0) >= 100) {
-    return Response.redirect(`${base}/alerts?e=rate`, 303);
+    return Response.redirect(`${base}${L("/alerts")}?e=rate`, 303);
   }
   await env.DB.prepare(
     `INSERT INTO alerts (email, type_pref, field_pref, city_pref, created_at) VALUES (?, ?, ?, ?, ?)`
   ).bind(email, typePref, fieldPref, cityPref, new Date().toISOString()).run();
-  return Response.redirect(`${base}/alerts?ok=1`, 303);
+  return Response.redirect(`${base}${L("/alerts")}?ok=1`, 303);
+}
+
+// Paths that exist as pages, and so also under /sv.
+function isPagePath(path) {
+  return (
+    path === "/" ||
+    path === "/universities" ||
+    path === "/about" ||
+    path === "/support" ||
+    path === "/alerts" ||
+    TYPE_BY_PATH.has(path) ||
+    /^\/job\/[a-z0-9-]+$/.test(path) ||
+    /^\/universities\/[a-z0-9-]+$/.test(path)
+  );
 }
 
 async function route(request, env) {
   const url = new URL(request.url);
-  const path = url.pathname;
+  // Swedish pages are the English routes behind a /sv prefix.
+  const path = isSv() ? url.pathname.slice(3) || "/" : url.pathname;
+  const store = requestContext.getStore();
+  if (store) {
+    store.path = path;
+    store.search = url.search;
+  }
   donateUrl = donateHref(env.DONATE_URL);
   swishUrl = donateHref(env.SWISH_URL);
 
-  // One URL per page: /about/ redirects to /about.
-  if (path.length > 1 && path.endsWith("/")) {
-    return new Response(null, { status: 301, headers: { location: `${path.replace(/\/+$/, "") || "/"}${url.search}`, ...SECURITY_HEADERS } });
+  // One URL per page: /about/ redirects to /about, /sv/ to /sv.
+  if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
+    return new Response(null, { status: 301, headers: { location: `${url.pathname.replace(/\/+$/, "") || "/"}${url.search}`, ...SECURITY_HEADERS } });
   }
+  // Files, feeds and the API exist once, in English.
+  if (isSv() && !isPagePath(path)) return notFoundPage();
 
   if (path === "/og.png" && (request.method === "GET" || request.method === "HEAD")) {
     return new Response(ogImageBytes(), {
@@ -1620,7 +1952,9 @@ Sitemap: ${CANONICAL_BASE}/sitemap.xml
 
 export default {
   async fetch(request, env) {
-    const res = await route(request, env);
+    const { pathname } = new URL(request.url);
+    const lang = pathname === "/sv" || pathname.startsWith("/sv/") ? "sv" : "en";
+    const res = await requestContext.run({ lang, path: "/", search: "" }, () => route(request, env));
     // The Pages front door sets x-forwarded-host. A request without it hit
     // the workers.dev origin directly, which must stay out of search.
     if (request.headers.get("x-forwarded-host")) return res;

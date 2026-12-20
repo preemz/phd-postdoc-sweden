@@ -2,6 +2,8 @@
   "name": "phd-postdoc-sweden",
   "main": "src/index.js",
   "compatibility_date": "2026-12-06",
+  // AsyncLocalStorage keeps each request's language (English or /sv Swedish).
+  "compatibility_flags": ["nodejs_als"],
   "observability": {
     "enabled": true,
     "traces": { "enabled": true }

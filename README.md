@@ -74,6 +74,13 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/api/refresh` | `POST` with `x-refresh-token` runs ingest on demand (401 without, 503 if secret unset) |
 | `/health` | `{ok, open_positions}` |
 | `/sitemap.xml`, `/robots.txt`, `/llms.txt`, `/llms-full.txt`, `/og.png` | SEO/AEO endpoints and the share image |
+| `/sv`, `/sv/job/<slug>`, `/sv/universities[/<slug>]`, `/sv/phd-positions` … `/sv/about`, `/sv/alerts`, `/sv/support` | Swedish version of every page. The API, feeds and files exist only once, so `/sv/api/…` and the like return 404 |
+
+## Languages
+
+Every page has an English URL and a Swedish one under `/sv`. A Svenska/English link in the header (and one in the footer) goes to the same page in the other language and keeps the filters. Pages set `<html lang>`, a canonical URL in their own language and `hreflang` alternates (en, sv, x-default = en), and the sitemap lists both versions.
+
+The language belongs to one request. It is kept in `AsyncLocalStorage` (compatibility flag `nodejs_als` in `wrangler.jsonc`), because a module-level variable would leak between requests that the Worker serves at the same time. In `src/index.js`, `T(en, sv)` picks a string, `L(path)` turns a path into the current language, and `fieldLabel()` and `typePageText()` give the Swedish names of fields and position types. Job titles, departments and university names are shown as the university wrote them. The Swedish copy was written alongside the English and has not yet been proofread by a native speaker.
 
 ## Develop
 
@@ -86,7 +93,7 @@ npm run ingest:local      # fetch official lists -> local D1
 ./node_modules/.bin/wrangler dev        # http://localhost:8787
 ```
 
-Site copy follows the humanizer skill in `.claude/skills/humanizer/` (MIT, by Siqi Chen, taken from the Hermes Agent bundled skills). Claude Code loads it when you edit page text. `tests/copy.test.mjs` renders every page and fails on em dashes, flag emoji and stock AI words.
+Site copy follows the humanizer skill in `.claude/skills/humanizer/` (MIT, by Siqi Chen, taken from the Hermes Agent bundled skills). Claude Code loads it when you edit page text. `tests/copy.test.mjs` renders every page in both languages and fails on em dashes, flag emoji and stock AI words, and on Swedish pages that link to English ones (other than the language toggle).
 
 ## Donations ("buy us a coffee")
 

@@ -255,3 +255,95 @@ test("field filter: groups computing subfields and keeps the old label working",
   const one = seen.find((q) => /field IN \(\?\)/.test(q.sql));
   assert.deepEqual(one.binds.slice(1), ["AI & machine learning"]);
 });
+
+const SV_PAGES = [
+  "/sv",
+  "/sv?type=nothing",
+  `/sv/job/${JOB.slug}`,
+  "/sv/universities",
+  "/sv/universities/uppsala-university",
+  "/sv/phd-positions",
+  "/sv/postdoc-positions",
+  "/sv/researcher-positions",
+  "/sv/about",
+  "/sv/alerts",
+  "/sv/alerts?ok=1",
+  "/sv/support",
+];
+
+test("Swedish pages: same copy rules, lang=sv, Swedish links and hreflang", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" };
+  for (const path of SV_PAGES) {
+    const { status, text, raw } = await render(path, env);
+    assert.equal(status, 200, `${path} returned ${status}`);
+    assert.ok(!text.includes("\u2014"), `${path} contains an em dash`);
+    assert.doesNotMatch(text, FLAG_EMOJI, `${path} contains a flag emoji`);
+    assert.ok(!text.includes("${"), `${path} has an uninterpolated template placeholder`);
+    assert.match(raw, /<html lang="sv">/, `${path} is not lang=sv`);
+    // Internal links stay on the Swedish side; English is reached only through the toggle.
+    const internal = [...raw.matchAll(/href="(\/[^"#]*)"/g)].map((m) => m[1]);
+    const english = internal.filter((h) => !h.startsWith("/sv") && !/^\/[a-f0-9]{32}\.txt$/.test(h));
+    // The two exceptions are the header toggle and the footer link, both to this page in English.
+    const toggle = raw.match(/class="lang-switch" href="(\/[^"]*)" hreflang="en" lang="en">English<\/a>/);
+    assert.ok(toggle, `${path} has no language toggle`);
+    assert.deepEqual(english, [toggle[1], toggle[1]], `${path} links to English pages: ${english.join(", ")}`);
+  }
+  const board = await render("/sv?field=Biology", env);
+  assert.match(board.raw, /<h1>Doktorand-, postdoktor- och forskartjänster i Sverige<\/h1>/);
+  assert.match(board.raw, /<form method="get" action="\/sv">/);
+  assert.match(board.raw, /<link rel="canonical" href="https:\/\/studysweden\.pages\.dev\/sv">/);
+  assert.match(board.raw, /<link rel="alternate" hreflang="en" href="https:\/\/studysweden\.pages\.dev\/">/);
+  assert.match(board.raw, /<link rel="alternate" hreflang="sv" href="https:\/\/studysweden\.pages\.dev\/sv">/);
+  assert.match(board.raw, /<link rel="alternate" hreflang="x-default" href="https:\/\/studysweden\.pages\.dev\/">/);
+  // The toggle keeps the filters.
+  assert.match(board.raw, /class="lang-switch" href="\/\?field=Biology" hreflang="en"/);
+  assert.match(board.raw, /Stöd projektet via <a href="https:\/\/ko-fi\.com\/example"/);
+  assert.match(board.raw, /b\.textContent=on\?"★ Sparad":"☆ Spara"/);
+
+  const job = await render(`/sv/job/${JOB.slug}`, env);
+  assert.match(job.raw, /<th scope="row">Sista ansökningsdag<\/th>/);
+  assert.match(job.raw, /<th scope="row">Anställning<\/th><td>Tidsbegränsad<\/td>/);
+  assert.match(job.raw, /"description":"Doktorandtjänst vid Uppsala University/);
+  assert.match(job.raw, /href="\/sv\/universities\/uppsala-university"/);
+
+  const about = await render("/sv/about", env);
+  assert.match(about.raw, /"@type":"FAQPage","inLanguage":"sv"/);
+  assert.match(about.text, /Hur söker jag en doktorandtjänst i Sverige\?/);
+});
+
+test("English pages link to their Swedish version", async () => {
+  const { raw } = await render("/universities/uppsala-university", { DB: fakeDb() });
+  assert.match(raw, /<html lang="en">/);
+  assert.match(raw, /class="lang-switch" href="\/sv\/universities\/uppsala-university" hreflang="sv" lang="sv">Svenska<\/a>/);
+  assert.match(raw, /<link rel="alternate" hreflang="sv" href="https:\/\/studysweden\.pages\.dev\/sv\/universities\/uppsala-university">/);
+});
+
+test("/sv has no API, feeds or files; trailing slash redirects; alerts POST returns to /sv/alerts", async () => {
+  const env = { DB: fakeDb() };
+  for (const path of ["/sv/api/jobs", "/sv/robots.txt", "/sv/sitemap.xml", "/sv/og.png", "/sv/llms.txt", "/sv/nope"]) {
+    const { status, raw } = await render(path, env);
+    assert.equal(status, 404, path);
+    assert.match(raw, /<h1>Sidan finns inte<\/h1>/, path);
+  }
+  const slash = await worker.fetch(new Request("https://studysweden.pages.dev/sv/"), env);
+  assert.equal(slash.status, 301);
+  assert.equal(slash.headers.get("location"), "/sv");
+  const post = await worker.fetch(
+    new Request("https://studysweden.pages.dev/sv/alerts", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-host": "studysweden.pages.dev" },
+      body: "email=a%40example.org&type_pref=phd&website=",
+    }),
+    env
+  );
+  assert.equal(post.status, 303);
+  assert.equal(post.headers.get("location"), "https://studysweden.pages.dev/sv/alerts?ok=1");
+});
+
+test("sitemap lists every page in English and Swedish", () => {
+  const xml = buildSitemapXml([{ slug: "a", type: "phd", university: "Uppsala University", first_seen: "2026-12-01" }], "2026-12-20");
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/sv</loc><lastmod>2026-12-20</lastmod>"));
+  assert.ok(xml.includes("<url><loc>https://studysweden.pages.dev/sv/about</loc></url>"));
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/sv/job/a</loc><lastmod>2026-12-01</lastmod>"));
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/sv/universities/uppsala-university</loc>"));
+});
