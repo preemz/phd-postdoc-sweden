@@ -31,6 +31,37 @@ const TYPE_LONG = { phd: "PhD position", postdoc: "Postdoc position", researcher
 // roles can be either, so they carry no employment type.
 const FIXED_TERM = new Set(["phd", "postdoc"]);
 
+// One indexable page per position type. The board's ?type= filter stays a
+// filter view (canonical /); these pages have their own title, intro and
+// markup for searches like "PhD positions in Sweden".
+export const TYPE_PAGES = {
+  phd: {
+    path: "/phd-positions",
+    title: "PhD positions in Sweden",
+    nav: "PhD positions",
+    noun: ["PhD position", "PhD positions"],
+    about:
+      "A PhD position in Sweden (doktorandtjänst) is a paid job. You are employed by the university, usually for four years full-time, and admitted to a doctoral programme at the same time. The advert covers both, and its deadline is final.",
+  },
+  postdoc: {
+    path: "/postdoc-positions",
+    title: "Postdoc positions in Sweden",
+    nav: "Postdoc positions",
+    noun: ["postdoc position", "postdoc positions"],
+    about:
+      "A postdoc in Sweden (postdoktor) is a fixed-term research job for someone who already has a doctorate, usually for two to three years. Many adverts ask for a PhD awarded within roughly the last three years, and some want it from a different university than the one hiring.",
+  },
+  researcher: {
+    path: "/researcher-positions",
+    title: "Researcher positions in Sweden",
+    nav: "Researcher positions",
+    noun: ["researcher position", "researcher positions"],
+    about:
+      "This list covers researchers (forskare) at assistant, associate and senior level, research assistants (forskningsassistent), research fellows and staff scientists at Swedish universities. Research assistant roles usually don't need a doctorate, and researcher roles usually do. Most are fixed-term and paid for by a research project.",
+  },
+};
+const TYPE_BY_PATH = new Map(Object.entries(TYPE_PAGES).map(([type, t]) => [t.path, type]));
+
 // University home pages (keys match SOURCES). Used as hiringOrganization.sameAs
 // in JobPosting markup and linked from each university page.
 const UNI_SITES = {
@@ -209,6 +240,9 @@ main{max-width:1060px;margin:0 auto;padding:28px 20px 56px}
 .stats{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 22px}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 16px}
 .stat b{font-size:20px;display:block}
+a.stat{color:inherit;text-decoration:none}
+a.stat:hover{border-color:var(--blue)}
+.footer-links{font-weight:600}
 .stat span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .filters{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 18px}
 .filters form{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
@@ -361,7 +395,7 @@ ${jsonLdScripts(jsonLd)}
 </head>
 <body>
 <header class="site">
-<div class="made-strip"><div class="in"><span>Made by <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a>. Send feedback to <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a>.</span></div></div>
+<div class="made-strip"><div class="in"><span>Made by <a href="https://www.linkedin.com/in/primawan" target="_blank" rel="noopener">Prima</a>. Send feedback to <a href="mailto:work.primawan@gmail.com">work.primawan@gmail.com</a>.</span><span>${supportStrip()}</span></div></div>
 <div class="header-in">
 <a class="brand" href="/">${esc(SITE)}<span class="dot">.</span></a>
 <nav class="main" aria-label="Main">
@@ -369,12 +403,12 @@ ${jsonLdScripts(jsonLd)}
 <a href="/universities"${active === "universities" ? ' aria-current="page"' : ""}>Universities</a>
 <a href="/about"${active === "about" ? ' aria-current="page"' : ""}>How to apply</a>
 <a href="/alerts"${active === "alerts" ? ' aria-current="page"' : ""}>Alerts</a>
-<a href="/support"${active === "support" ? ' aria-current="page"' : ""}>Support</a>
 <span class="saved-pill" title="Saved on this device">★ <span id="saved-count">0</span> saved</span>
 </nav>
 </div></header>
 <main>${body}</main>
 <footer class="site"><div class="footer-in">
+<p class="footer-links">${Object.values(TYPE_PAGES).map((t) => `<a href="${t.path}">${t.nav}</a>`).join(" · ")} · <a href="/universities">Universities</a> · <a href="/support">Support this project</a></p>
 <p>This board is independent and not affiliated with the universities listed. We copy vacancies from the universities' official vacancy pages and recruitment systems every day. A posting can close early, and the official advert always takes precedence over this board. You apply on the university's own site, and this board never asks for a fee.</p>
 <p>This site sets no tracking or advertising cookies. The only optional storage remembers the positions you save, on this device, and only if you accept it below. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
 </div></footer>
@@ -527,11 +561,17 @@ export function breadcrumbLd(items) {
 }
 
 // lastmod only where it means something: the board and the universities hub
-// change daily; a job page and a university page change when a position is
-// first seen (last_seen moves every morning, so it would make every date
+// change daily; a job page, a type page and a university page change when a
+// position is first seen (last_seen moves every morning, so it would make every date
 // look new and Google would stop trusting them). /about and /support carry
 // no date. /alerts is noindex and left out.
 export function buildSitemapXml(rows, today) {
+  const typeLastmod = new Map();
+  for (const r of rows) {
+    if (!TYPE_PAGES[r.type]) continue;
+    const seen = r.first_seen || today;
+    if (!typeLastmod.has(r.type) || seen > typeLastmod.get(r.type)) typeLastmod.set(r.type, seen);
+  }
   const uniLastmod = new Map();
   for (const r of rows) {
     if (!r.university || !UNI_BY_NAME.has(r.university)) continue;
@@ -543,6 +583,9 @@ export function buildSitemapXml(rows, today) {
     { loc: "/universities", lastmod: today },
     { loc: "/about" },
     { loc: "/support" },
+    ...Object.keys(TYPE_PAGES)
+      .filter((type) => typeLastmod.has(type))
+      .map((type) => ({ loc: TYPE_PAGES[type].path, lastmod: typeLastmod.get(type) })),
     ...[...uniLastmod.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([name, lastmod]) => ({ loc: uniPath(name), lastmod })),
@@ -640,6 +683,7 @@ export function buildLlmsTxt(snap) {
 
 - [Open PhD, postdoc and researcher positions in Sweden](${CANONICAL_BASE}/): every open doctoral, postdoctoral and researcher vacancy sorted by application deadline, with live counts.
 - [Universities](${CANONICAL_BASE}/universities): the universities on this board with open-position counts per university.
+- ${Object.values(TYPE_PAGES).map((t) => `[${t.title}](${CANONICAL_BASE}${t.path})`).join(", ")}: every open position of one type, sorted by deadline, with a short explanation of the role.
 - University pages (${CANONICAL_BASE}/universities/<name>, for example ${CANONICAL_BASE}${uniPath("Uppsala University")}): every open position at one university, sorted by deadline.
 - [How to apply](${CANONICAL_BASE}/about): how Swedish PhD, postdoc and researcher hiring works, where applications go, and an FAQ.
 - [Jobs JSON API](${CANONICAL_BASE}/api/jobs): machine-readable list of open positions (title, type, university, department, city, field, deadline, official apply URL).
@@ -701,7 +745,8 @@ ${faq}
 - ${CANONICAL_BASE}/health: small health and count endpoint: {"ok": true, "open_positions": <live count>}.
 - ${CANONICAL_BASE}/sitemap.xml: all board pages including every /job/<slug> listing.
 - ${CANONICAL_BASE}/llms.txt: short summary of this site for LLMs and AI search agents.
-- ${CANONICAL_BASE}/universities: open PhD, postdoc and researcher counts per university.
+- ${CANONICAL_BASE}/universities: open PhD, postdoc and researcher counts per university, linking to a page per university.
+- ${Object.values(TYPE_PAGES).map((t) => `${CANONICAL_BASE}${t.path}`).join(", ")}: every open position of one type.
 - ${CANONICAL_BASE}/about: the human-readable version of the hiring guidance and FAQ above.
 
 ## Citing this board
@@ -813,6 +858,22 @@ function coffeeButton(label = "☕ Buy us a coffee") {
   return `<a class="btn btn-coffee" href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`;
 }
 
+function donateLabel(url) {
+  const host = new URL(url).hostname;
+  if (host.endsWith("ko-fi.com")) return "Ko-fi";
+  if (host.endsWith("buymeacoffee.com")) return "Buy Me a Coffee";
+  if (host.endsWith("stripe.com")) return "Stripe";
+  return "our donation page";
+}
+
+// "Support this project on Ko-fi or Swish." in the yellow strip on every page.
+function supportStrip() {
+  const links = [];
+  if (donateUrl) links.push(`<a href="${esc(donateUrl)}" target="_blank" rel="noopener">${esc(donateLabel(donateUrl))}</a>`);
+  if (swishUrl) links.push(`<a href="${esc(swishUrl)}" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish</a>`);
+  return links.length ? `Support this project on ${links.join(" or ")}.` : `<a href="/support">Support this project</a>.`;
+}
+
 function swishButton() {
   if (!swishUrl) return "";
   return `<a class="btn btn-swish" href="${esc(swishUrl)}" target="_blank" rel="noopener">Swish or card (Stripe) ↗</a>`;
@@ -890,10 +951,10 @@ async function boardPage(request, env) {
 </section>
 <div class="stats" aria-label="Board summary">
 <div class="stat"><b>${totals?.total ?? 0}</b><span>Open positions</span></div>
-<div class="stat"><b>${totals?.phd ?? 0}</b><span>PhD positions</span></div>
-<div class="stat"><b>${totals?.postdoc ?? 0}</b><span>Postdocs</span></div>
-<div class="stat"><b>${totals?.researcher ?? 0}</b><span>Researcher roles</span></div>
-<div class="stat"><b>${totals?.unis ?? 0}</b><span>Universities</span></div>
+<a class="stat" href="${TYPE_PAGES.phd.path}"><b>${totals?.phd ?? 0}</b><span>PhD positions</span></a>
+<a class="stat" href="${TYPE_PAGES.postdoc.path}"><b>${totals?.postdoc ?? 0}</b><span>Postdocs</span></a>
+<a class="stat" href="${TYPE_PAGES.researcher.path}"><b>${totals?.researcher ?? 0}</b><span>Researcher roles</span></a>
+<a class="stat" href="/universities"><b>${totals?.unis ?? 0}</b><span>Universities</span></a>
 </div>
 <section class="steps" aria-label="How it works">
 <div class="step"><b>1. Browse by deadline</b><p>The soonest deadlines come first, so a position you like doesn't close while you're still deciding.</p></div>
@@ -1046,7 +1107,7 @@ ${expired
 </div>
 ${expired ? "" : `<div class="notice">This board only links to the official advert. The university sets the requirements, eligibility (for postdocs, often a PhD awarded within the last few years), start date and salary, and the official posting states them. Read it in full before you apply, and use its application form rather than email.</div>`}
 <p class="support-line">If this board helped, you can <a href="${esc(coffeeHref())}"${donateUrl ? ' target="_blank" rel="noopener"' : ""}>buy us a coffee</a> to help pay for the servers as we add Denmark, Norway and Finland.</p>
-<p><a href="${esc(uniPath(job.university))}">See all open positions at ${esc(job.university)}</a></p>
+<p><a href="${esc(uniPath(job.university))}">See all open positions at ${esc(job.university)}</a>${TYPE_PAGES[job.type] ? ` · <a href="${TYPE_PAGES[job.type].path}">All open ${TYPE_PAGES[job.type].noun[1]} in Sweden</a>` : ""}</p>
 </div>
 ${similar.length ? `<section><h2>Similar open positions</h2>${similar.map(jobCard).join("\n")}</section>` : ""}`;
   return htmlPage(
@@ -1112,6 +1173,71 @@ async function universitiesPage(env) {
     200,
     "/universities",
     [{ "@context": "https://schema.org", "@type": "ItemList", name: `Swedish universities on ${SITE}`, itemListElement: uniItems }]
+  );
+}
+
+async function typePage(env, type) {
+  const t = TYPE_PAGES[type];
+  const [{ rows: jobs }, { results: counts }] = await Promise.all([
+    queryJobs(env, new URLSearchParams({ type })),
+    env.DB.prepare(`SELECT university, COUNT(*) AS n FROM jobs WHERE deadline >= ? AND type = ? GROUP BY university`)
+      .bind(todayStr(), type)
+      .all(),
+  ]);
+  const perUni = counts.filter((r) => r.n > 0).sort((a, b) => a.university.localeCompare(b.university));
+  const total = perUni.reduce((sum, r) => sum + r.n, 0);
+  const today = todayStr();
+  const status = total
+    ? `${total === 1 ? `There is 1 open ${t.noun[0]}` : `There are ${total} open ${t.noun[1]}`} at ${perUni.length} ${perUni.length === 1 ? "university" : "universities"} on ${today}, sorted by closing date. Each listing links to the official advert, where you apply. We refresh the list every morning.`
+    : `There are no open ${t.noun[1]} on the board today. We check every morning, so new ones show up here within a day of being published.`;
+  const others = Object.entries(TYPE_PAGES)
+    .filter(([key]) => key !== type)
+    .map(([, o]) => `<a href="${o.path}">${o.nav}</a>`);
+  const uniList = perUni
+    .map((r) => `<li><a href="${esc(uniPath(r.university))}">${esc(r.university)}</a> (${r.n})</li>`)
+    .join("");
+  const body = `
+<p class="crumbs"><a href="/">Open positions</a> / ${esc(t.nav)}</p>
+<h1 class="page-title">${esc(t.title)}</h1>
+<p style="color:var(--muted);max-width:760px">${esc(t.about)}</p>
+<p style="color:var(--muted);max-width:760px">${esc(status)}</p>
+<p>${others.join(" · ")} · <a href="/universities">Universities</a> · <a href="/about">How to apply</a></p>
+${total ? `<section aria-label="${esc(t.title)}">
+${jobs.map(jobCard).join("\n")}
+</section>
+<div class="job" style="margin-top:18px">
+<h2>${esc(t.nav)} by university</h2>
+<ul class="uni-links">${uniList}</ul>
+</div>` : ""}`;
+  return htmlPage(
+    t.title,
+    total
+      ? `${total} open ${t.noun[1]} at Swedish universities, sorted by application deadline, with links to the official postings. Updated every morning.`
+      : `${t.title}: open vacancies at Swedish universities, checked every morning against the official vacancy pages.`,
+    body,
+    "board",
+    200,
+    t.path,
+    [
+      {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: t.title,
+        url: `${CANONICAL_BASE}${t.path}`,
+        isPartOf: { "@id": `${CANONICAL_BASE}/#website` },
+        mainEntity: {
+          "@type": "ItemList",
+          numberOfItems: total,
+          itemListElement: jobs.slice(0, 50).map((j, i) => ({ "@type": "ListItem", position: i + 1, url: `${CANONICAL_BASE}/job/${j.slug}` })),
+        },
+      },
+      breadcrumbLd([
+        { name: "Open positions", url: `${CANONICAL_BASE}/` },
+        { name: t.nav, url: `${CANONICAL_BASE}${t.path}` },
+      ]),
+    ],
+    "website",
+    { noindex: total === 0 }
   );
 }
 
@@ -1386,7 +1512,7 @@ Sitemap: ${CANONICAL_BASE}/sitemap.xml
       );
     }
     const { results } = await env.DB.prepare(
-      `SELECT slug, university, first_seen FROM jobs WHERE deadline >= ? ORDER BY deadline ASC`
+      `SELECT slug, type, university, first_seen FROM jobs WHERE deadline >= ? ORDER BY deadline ASC`
     ).bind(todayStr()).all();
     return new Response(buildSitemapXml(results, todayStr()), {
       headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY_HEADERS },
@@ -1414,6 +1540,7 @@ Sitemap: ${CANONICAL_BASE}/sitemap.xml
   if (jobMatch && isRead) return jobPage(env, jobMatch[1]);
 
   if (path === "/universities" && isRead) return universitiesPage(env);
+  if (TYPE_BY_PATH.has(path) && isRead) return typePage(env, TYPE_BY_PATH.get(path));
   const uniMatch = path.match(/^\/universities\/([a-z0-9-]+)$/);
   if (uniMatch && isRead) return universityPage(env, uniMatch[1]);
   if (path === "/about" && isRead) return aboutPage();

@@ -2,7 +2,7 @@
 // tells the humanizer skill (.claude/skills/humanizer) removes from site copy.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import worker, { buildSitemapXml } from "../src/index.js";
 import { todayStr } from "../src/ingest.js";
 
 const deadline = (() => {
@@ -53,6 +53,9 @@ const PAGES = [
   "/universities",
   "/universities/uppsala-university",
   "/universities/lund-university",
+  "/phd-positions",
+  "/postdoc-positions",
+  "/researcher-positions",
   "/about",
   "/alerts",
   "/alerts?ok=1",
@@ -167,4 +170,47 @@ test("site is branded Research Jobs Sweden and keeps the former name as alternat
   const llms = await render("/llms.txt", env);
   assert.match(llms.raw, /^# Research Jobs Sweden\n/);
   assert.match(llms.raw, /called PhD & Postdoc Sweden until December 2026/);
+});
+
+test("type pages have their own title, intro, canonical and breadcrumb", async () => {
+  const env = { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" };
+  const phd = await render("/phd-positions", env);
+  assert.equal(phd.status, 200);
+  assert.match(phd.raw, /<title>PhD positions in Sweden · Research Jobs Sweden<\/title>/);
+  assert.match(phd.raw, /<h1 class="page-title">PhD positions in Sweden<\/h1>/);
+  assert.match(phd.raw, /doktorandtjänst/);
+  assert.match(phd.raw, /There is 1 open PhD position at 1 university on /);
+  assert.match(phd.raw, /<link rel="canonical" href="https:\/\/studysweden\.pages\.dev\/phd-positions">/);
+  assert.match(phd.raw, /"@type":"BreadcrumbList".*"name":"PhD positions"/);
+  assert.match(phd.raw, /<a href="\/universities\/uppsala-university">Uppsala University<\/a> \(1\)/);
+  const postdoc = await render("/postdoc-positions", env);
+  assert.match(postdoc.raw, /postdoktor/);
+  const researcher = await render("/researcher-positions", env);
+  assert.match(researcher.raw, /forskningsassistent/);
+  // Board tiles and the footer link to the type pages.
+  const home = await render("/", env);
+  assert.match(home.raw, /<a class="stat" href="\/phd-positions">/);
+  assert.match(home.raw, /<p class="footer-links"><a href="\/phd-positions">PhD positions<\/a> · <a href="\/postdoc-positions">Postdoc positions<\/a>/);
+});
+
+test("sitemap lists type pages dated by their newest job", () => {
+  const xml = buildSitemapXml(
+    [
+      { slug: "a", type: "phd", university: "Uppsala University", first_seen: "2026-12-01" },
+      { slug: "b", type: "phd", university: "Uppsala University", first_seen: "2026-12-09" },
+      { slug: "c", type: "postdoc", university: "Lund University", first_seen: "2026-12-04" },
+    ],
+    "2026-12-20"
+  );
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/phd-positions</loc><lastmod>2026-12-09</lastmod>"));
+  assert.ok(xml.includes("<loc>https://studysweden.pages.dev/postdoc-positions</loc><lastmod>2026-12-04</lastmod>"));
+  assert.ok(!xml.includes("/researcher-positions"));
+});
+
+test("support links sit in the made-by strip, not the nav", async () => {
+  const withLinks = await render("/about", { DB: fakeDb(), DONATE_URL: "https://ko-fi.com/example", SWISH_URL: "https://buy.stripe.com/example" });
+  assert.match(withLinks.raw, /<span>Support this project on <a href="https:\/\/ko-fi\.com\/example" target="_blank" rel="noopener">Ko-fi<\/a> or <a href="https:\/\/buy\.stripe\.com\/example" target="_blank" rel="noopener" title="Swish or card, through Stripe">Swish<\/a>\.<\/span>/);
+  assert.doesNotMatch(withLinks.raw, /<nav class="main"[\s\S]*?href="\/support"[\s\S]*?<\/nav>/);
+  const without = await render("/about", { DB: fakeDb(), DONATE_URL: "", SWISH_URL: "" });
+  assert.match(without.raw, /<span><a href="\/support">Support this project<\/a>\.<\/span>/);
 });

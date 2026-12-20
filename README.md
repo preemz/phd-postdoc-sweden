@@ -13,7 +13,7 @@ A public board of open PhD (doctoral), postdoc and researcher vacancies at Swedi
 - Each listing has a detail page with deadline, department, city, reference number where the university publishes one, and a link to the official application page.
 - Visitors can star positions into a shortlist stored on their own device. There are no accounts and no tracking, and the shortlist is only stored after cookie consent.
 - `/alerts` saves email-alert preferences (email sending is not wired up yet; the page says so).
-- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" page (Ko-fi) and a Stripe payment page that takes Swish and cards. The board and job pages carry a short version of the same ask.
+- `/support` explains the planned Nordic expansion (Denmark, Norway, Finland) and links to a "buy us a coffee" page (Ko-fi) and a Stripe payment page that takes Swish and cards. The board and job pages carry a short version of the same ask, and the yellow strip at the top of every page says "Support this project on Ko-fi or Swish" with both links. The footer links to `/support`.
 
 ## Stack
 
@@ -51,6 +51,7 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 ## SEO / AEO
 
 - Canonical URLs on `studysweden.pages.dev`. OpenGraph and Twitter tags with a 1200×630 share image (`/og.png`, built by `scripts/og-image.mjs` into `src/og-image.js`). Titles over 70 characters drop the site name.
+- A page per position type (`/phd-positions`, `/postdoc-positions`, `/researcher-positions`) for searches like "PhD positions in Sweden", linked from the board's count tiles, job pages and the footer of every page.
 - A page per university (`/universities/<slug>`) with its own title, intro and job list, so searches like "PhD positions Uppsala University" have a page to land on. A university with nothing open is noindex until it has.
 - noindex on 404s, on `/alerts`, and on every response served straight from the `workers.dev` origin (the Pages proxy sets `x-forwarded-host`; requests without it get `X-Robots-Tag: noindex`). `/about/` style URLs 301 to `/about`.
 - JSON-LD: `WebSite` + `Organization` + `ItemList` on the board; `JobPosting` + `BreadcrumbList` on every job page (`directApply: false`, deadline at 23:59 Stockholm time, `TEMPORARY` for PhD and postdoc roles, the university's own site as `sameAs`); `CollectionPage` about a `CollegeOrUniversity` on each university page; `FAQPage` on `/about` backed by a visible FAQ.
@@ -64,6 +65,7 @@ Ingest is per-source isolated: one failing source neither aborts the refresh nor
 | `/job/<slug>` | Listing detail + similar roles |
 | `/universities` | Coverage per university |
 | `/universities/<slug>` | Every open position at one university |
+| `/phd-positions`, `/postdoc-positions`, `/researcher-positions` | Every open position of one type, with a short explanation of the role |
 | `/about` | How Swedish PhD/postdoc hiring works + FAQ |
 | `/alerts` | Save alert preferences (GET form, POST submit) |
 | `/support` | Nordic expansion, Ko-fi and Stripe (Swish) donation links |
@@ -90,7 +92,7 @@ Site copy follows the humanizer skill in `.claude/skills/humanizer/` (MIT, by Si
 Two variables in `wrangler.jsonc` → `vars` control the links. Redeploy after changing either.
 
 - `DONATE_URL` is the main "Buy us a coffee" button, shown on `/support`, the board and job pages. It points at a free Ko-fi page (`https://ko-fi.com/<name>`), which charges no platform fee on one-off donations (only the PayPal or Stripe processing fee), needs no donor account and takes cards and PayPal.
-- `SWISH_URL` is an optional second button on `/support` only: a Stripe Payment Link with Swish enabled, which is the cheapest way for Swedish donors to give.
+- `SWISH_URL` is an optional second button on `/support`, also linked as "Swish" in the top strip: a Stripe Payment Link with Swish enabled, which is the cheapest way for Swedish donors to give.
 
 Both must be `https://` URLs. When `DONATE_URL` is empty the site shows no coffee button and `/support` says the link is coming. Both are plain outbound links with no third-party widget script, so the CSP stays unchanged. `vars` in `wrangler.jsonc` overwrite variables set in the Cloudflare dashboard on each `wrangler deploy`, so set them in the file.
 
