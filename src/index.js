@@ -361,6 +361,9 @@ function jsonLdScripts(data) {
     .join("\n");
 }
 
+// Google Analytics 4 measurement ID. The tag loads only after cookie consent.
+const GA_ID = "G-MTWCH29L2Y";
+
 function layout({ title, description, body, active = "", path = null, jsonLd = null, ogType = "website", noindex = false }) {
   const canonical = path ? `${CANONICAL_BASE}${path}` : null;
   // Google shows about 60 characters of a title; long page titles drop the
@@ -392,6 +395,20 @@ ${canonical ? `<meta property="og:url" content="${esc(canonical)}">` : ""}
 <meta name="twitter:description" content="${esc(description)}">
 ${jsonLdScripts(jsonLd)}
 <style>${CSS}</style>
+<script>
+// Google tag (GA4). Loads only after the visitor accepts optional cookies.
+window.dataLayer=window.dataLayer||[];
+function gtag(){dataLayer.push(arguments);}
+window.loadGoogleTag=function(){
+  if(window.googleTagLoaded)return; window.googleTagLoaded=true;
+  window['ga-disable-${GA_ID}']=false;
+  var s=document.createElement('script'); s.async=true;
+  s.src='https://www.googletagmanager.com/gtag/js?id=${GA_ID}';
+  document.head.appendChild(s);
+  gtag('js',new Date()); gtag('config','${GA_ID}');
+};
+if(/(?:^|; )pps_consent=all(?:;|$)/.test(document.cookie))window.loadGoogleTag();
+</script>
 </head>
 <body>
 <header class="site">
@@ -410,11 +427,11 @@ ${jsonLdScripts(jsonLd)}
 <footer class="site"><div class="footer-in">
 <p class="footer-links">${Object.values(TYPE_PAGES).map((t) => `<a href="${t.path}">${t.nav}</a>`).join(" · ")} · <a href="/universities">Universities</a> · <a href="/support">Support this project</a></p>
 <p>This board is independent and not affiliated with the universities listed. We copy vacancies from the universities' official vacancy pages and recruitment systems every day. A posting can close early, and the official advert always takes precedence over this board. You apply on the university's own site, and this board never asks for a fee.</p>
-<p>This site sets no tracking or advertising cookies. The only optional storage remembers the positions you save, on this device, and only if you accept it below. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
+<p>This site sets no advertising cookies. If you accept optional cookies below, Google Analytics counts visits and the site remembers the positions you save on this device. Without that, neither happens. <a href="#cookies" id="cookie-settings">Cookie settings</a></p>
 </div></footer>
 <div id="cookie-banner" class="cookie-banner" hidden role="region" aria-label="Cookie consent">
 <div class="cookie-in">
-<p>This site only uses the storage it needs to work, and it does no tracking or advertising. If you accept optional storage, it also remembers the positions you save, on this device only. You can accept that or keep to the necessary minimum.</p>
+<p>This site works with only the storage it needs. If you accept optional cookies, Google Analytics measures visits so we can see how the board is used, and the site remembers the positions you save, on this device only. There is no advertising either way. You can accept or keep to the necessary minimum.</p>
 <div class="cookie-actions">
 <button type="button" id="cookie-accept" class="btn">Accept all</button>
 <button type="button" id="cookie-necessary" class="btn btn-ghost">Only necessary</button>
@@ -429,7 +446,19 @@ ${jsonLdScripts(jsonLd)}
   function setConsent(v){
     var secure=location.protocol==='https:'?'; Secure':'';
     document.cookie=CONSENT_KEY+'='+v+'; path=/; max-age=31536000; SameSite=Lax'+secure;
-    if(v!=='all'){try{localStorage.removeItem(KEY)}catch(e){}}
+    if(v!=='all'){try{localStorage.removeItem(KEY)}catch(e){} stopGA();}
+  }
+  function stopGA(){
+    window['ga-disable-${GA_ID}']=true;
+    document.cookie.split('; ').forEach(function(c){
+      var n=c.split('=')[0];
+      if(n==='_ga'||n.indexOf('_ga_')===0){
+        var host=location.hostname;
+        document.cookie=n+'=; path=/; max-age=0';
+        document.cookie=n+'=; path=/; max-age=0; domain='+host;
+        document.cookie=n+'=; path=/; max-age=0; domain=.'+host;
+      }
+    });
   }
   function load(){if(consent()!=='all')return[];try{return JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){return[]}}
   function store(v){if(consent()!=='all')return;localStorage.setItem(KEY,JSON.stringify(v))}
@@ -468,6 +497,7 @@ ${jsonLdScripts(jsonLd)}
   var settingsLink=document.getElementById('cookie-settings');
   if(acceptBtn)acceptBtn.addEventListener('click',function(){
     setConsent('all'); if(banner)banner.hidden=true;
+    if(window.loadGoogleTag)window.loadGoogleTag();
     saved=new Set(load()); paint();
   });
   if(necessaryBtn)necessaryBtn.addEventListener('click',function(){
@@ -477,6 +507,7 @@ ${jsonLdScripts(jsonLd)}
     e.preventDefault();
     document.cookie=CONSENT_KEY+'=; path=/; max-age=0';
     try{localStorage.removeItem(KEY)}catch(err){}
+    stopGA();
     saved=new Set(); paint();
     if(banner)banner.hidden=false;
   });
@@ -492,7 +523,7 @@ const SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "content-security-policy":
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 };
 
 function htmlPage(title, description, body, active, status = 200, path = null, jsonLd = null, ogType = "website", opts = {}) {
@@ -713,7 +744,7 @@ export function buildLlmsFullTxt(snap) {
 
 ## What this site is
 
-An independent, unaffiliated board. It lists only PhD / doctoral / doktorand, postdoc and researcher titles (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist): during daily ingest, professors, lecturers, research engineers, administrators and other roles on the same portal pages are dropped. Every listing shows university, department, city, field, application deadline and a link to the official advert ("Apply on official site"). This board never collects applications, never charges a fee, and sets no tracking or advertising cookies.
+An independent, unaffiliated board. It lists only PhD / doctoral / doktorand, postdoc and researcher titles (researcher / forskare, research assistant / forskningsassistent, research fellow, staff scientist): during daily ingest, professors, lecturers, research engineers, administrators and other roles on the same portal pages are dropped. Every listing shows university, department, city, field, application deadline and a link to the official advert ("Apply on official site"). This board never collects applications, never charges a fee, and sets no advertising cookies. Google Analytics runs only for visitors who accept optional cookies.
 
 ## How Swedish PhD and postdoc hiring works
 
